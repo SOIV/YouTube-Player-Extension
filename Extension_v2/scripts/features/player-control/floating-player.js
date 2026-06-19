@@ -22,7 +22,10 @@ class FloatingPlayerController {
       isMiniPlayer: false,
       isPIP: false
     };
-    
+
+    this.isFloatingActive = false;
+    this.pipEnterHandler = null;
+    this.pipLeaveHandler = null;
   }
 
   isDebugEnabled() {
@@ -52,12 +55,15 @@ class FloatingPlayerController {
 
   setupFloatingPlayer() {
     this.eventManager.addEventListener(document, 'yt-navigate-finish', () => {
+      // 네비게이션 시 캐시된 DOM 레퍼런스 무효화
+      this.domCache.delete('player');
+      this.domCache.delete('video');
+
       setTimeout(() => {
         if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
           this.log('Page navigation detected, applying settings');
           this.applyFloatingPlayerSettings();
         } else {
-          // watch나 live가 아닌 페이지로 이동 시 플로팅 플레이어 비활성화
           this.log('Navigated away from watch/live page, deactivating floating player');
           if (document.body.classList.contains('efyt-floating-player')) {
             this.deactivateFloatingPlayer();
@@ -324,6 +330,8 @@ class FloatingPlayerController {
 
   // 플로팅 플레이어 활성화
   activateFloatingPlayer() {
+    if (this.isFloatingActive) return;
+    this.isFloatingActive = true;
     this.log('Activating floating player...');
     const video = this.domCache.get('video');
     
@@ -343,6 +351,8 @@ class FloatingPlayerController {
 
   // 플로팅 플레이어 비활성화
   deactivateFloatingPlayer() {
+    if (!this.isFloatingActive && !document.body.classList.contains('efyt-floating-player')) return;
+    this.isFloatingActive = false;
     this.log('Deactivating floating player...');
     const video = this.domCache.get('video');
     
@@ -361,7 +371,7 @@ class FloatingPlayerController {
   // Observer들만 정리
   cleanupObservers() {
     this.log('Cleaning up observers');
-    
+
     if (this.intersectionObserver) {
       this.intersectionObserver.disconnect();
       this.intersectionObserver = null;
@@ -374,7 +384,15 @@ class FloatingPlayerController {
       this.log('MutationObserver disconnected');
     }
 
-    // 기존 방식도 유지 (하위 호환성)
+    if (this.pipEnterHandler) {
+      document.removeEventListener('enterpictureinpicture', this.pipEnterHandler);
+      this.pipEnterHandler = null;
+    }
+    if (this.pipLeaveHandler) {
+      document.removeEventListener('leavepictureinpicture', this.pipLeaveHandler);
+      this.pipLeaveHandler = null;
+    }
+
     if (this.currentPlayerContainer && this.currentPlayerContainer.efytObserver) {
       this.currentPlayerContainer.efytObserver.disconnect();
       delete this.currentPlayerContainer.efytObserver;
@@ -856,20 +874,12 @@ class FloatingPlayerController {
     if (progressBar) {
       progressBar.remove();
     }
-
-    // PIP 이벤트 리스너 정리
-    if (this.pipEnterHandler) {
-      document.removeEventListener('enterpictureinpicture', this.pipEnterHandler);
-    }
-    if (this.pipLeaveHandler) {
-      document.removeEventListener('leavepictureinpicture', this.pipLeaveHandler);
-    }
   }
 
   detachMoviePlayer() {
     const moviePlayer = document.querySelector('#movie_player');
     if (!moviePlayer) return;
-    if (this.isPlayerDetached && moviePlayer.parentElement === document.body) return;
+    if (this.isPlayerDetached) return;
 
     this.originalPlayerParent = moviePlayer.parentElement;
     this.originalPlayerNextSibling = moviePlayer.nextSibling;
