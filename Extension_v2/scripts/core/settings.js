@@ -46,16 +46,6 @@ class SettingsManager {
     }
   }
 
-  async saveSetting(key, value) {
-    try {
-      this.settings[key] = value;
-      await chrome.storage.sync.set({ [key]: value });
-      return true;
-    } catch (error) {
-      return false;
-    }
-  }
-
   getSetting(key, defaultValue = null) {
     return this.settings[key] ?? defaultValue;
   }
