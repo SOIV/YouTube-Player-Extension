@@ -131,7 +131,11 @@ class YouTubePlayerEnhancer {
     if (this.audioCompressorController) {
       this.audioCompressorController.onSettingsChanged(changedKeys);
     }
-    
+
+    if (this.stereoPanningController) {
+      this.stereoPanningController.onSettingsChanged(changedKeys);
+    }
+
     if (this.pipButtonController) {
       this.pipButtonController.onSettingsChanged(changedKeys);
     }

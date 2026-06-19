@@ -13,6 +13,7 @@ class AudioPipeline {
     this.connectedVideoElement = null;
 
     this.videoPlayHandler = null;
+    this.videoPlayHandlerTarget = null;
     this.documentClickHandler = null;
     this.visibilityChangeHandler = null;
     this.navigationHandler = null;
@@ -295,13 +296,14 @@ class AudioPipeline {
   setupUserActivationListeners() {
     const videoElement = this.getCurrentVideo();
 
-    if (videoElement && this.videoPlayHandler) {
-      videoElement.removeEventListener('play', this.videoPlayHandler);
+    if (this.videoPlayHandler && this.videoPlayHandlerTarget) {
+      this.videoPlayHandlerTarget.removeEventListener('play', this.videoPlayHandler);
     }
 
     this.videoPlayHandler = () => {
       this.resumeContext();
     };
+    this.videoPlayHandlerTarget = videoElement || null;
 
     if (videoElement) {
       videoElement.addEventListener('play', this.videoPlayHandler);
@@ -333,9 +335,9 @@ class AudioPipeline {
     }
 
     if (this.videoPlayHandler) {
-      const videoElement = this.connectedVideoElement || document.querySelector('video');
-      if (videoElement) {
-        videoElement.removeEventListener('play', this.videoPlayHandler);
+      if (this.videoPlayHandlerTarget) {
+        this.videoPlayHandlerTarget.removeEventListener('play', this.videoPlayHandler);
+        this.videoPlayHandlerTarget = null;
       }
       this.videoPlayHandler = null;
     }
