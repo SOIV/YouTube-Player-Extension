@@ -27,7 +27,6 @@ A browser extension that enhances various features of the YouTube player.
 - **Floating Player**: Continue watching with small player while scrolling (customizable size and position)
 
 ### 🛠️ Advanced Settings
-- **Custom Scripts**: Execute JavaScript code for additional functionality
 - **Custom Themes**: CSS style customization
 - **Debug Mode**: Control developer/troubleshooting log output
 - **Multi-language Support**: Korean, English

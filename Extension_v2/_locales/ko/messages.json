@@ -107,9 +107,6 @@
   "customTheme": {
     "message": "커스텀 테마 (CSS)"
   },
-  "customScripts": {
-    "message": "커스텀 스크립트 (JavaScript)"
-  },
   "exportSettings": {
     "message": "설정 내보내기"
   },
@@ -171,7 +168,7 @@
     "message": "디버그 모드 - 문제 분석용 로그 출력 제어"
   },
   "customSettingsFeature": {
-    "message": "커스텀 설정 - 사용자 CSS/JavaScript 적용"
+    "message": "커스텀 설정 - 사용자 CSS 적용"
   },
   "developmentBackground": {
     "message": "개발 배경"
@@ -228,12 +225,9 @@
     "message": "YouTube에서 확장 프로그램이 활성화되었습니다."
   },
   "footerText": {
-    "message": "YouTube™ Player Extension v2.1.2 - © 2025~2026 SOIV Studio"
+    "message": "YouTube™ Player Extension v2.1.3 - © 2025~2026 SOIV Studio"
   },
   "customThemePlaceholder": {
     "message": "/* 커스텀 CSS 코드를 입력하세요 */\n.ytp-chrome-bottom { \n  background: rgba(0,0,0,0.8) !important; \n}"
-  },
-  "customScriptsPlaceholder": {
-    "message": "// 커스텀 JavaScript 코드를 입력하세요"
   }
 }

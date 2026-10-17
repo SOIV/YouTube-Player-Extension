@@ -416,7 +416,7 @@ class PopupManager {
     }, 200);
   }
 
-  // 입력할 때마다 저장하면 쓰기 제한에 걸리고 커스텀 스크립트가 타이핑 중에 실행되므로 디바운싱
+  // 입력할 때마다 저장하면 chrome.storage.sync 쓰기 제한에 걸리므로 디바운싱
   handleTextareaChange(textarea) {
     const setting = textarea.dataset.setting;
     if (!setting) return;

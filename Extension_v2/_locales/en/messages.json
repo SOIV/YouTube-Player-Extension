@@ -104,9 +104,6 @@
   "customTheme": {
     "message": "Custom Theme (CSS)"
   },
-  "customScripts": {
-    "message": "Custom Scripts (JavaScript)"
-  },
   "exportSettings": {
     "message": "Export Settings"
   },
@@ -168,7 +165,7 @@
     "message": "Debug Mode - Control logging output for issue analysis"
   },
   "customSettingsFeature": {
-    "message": "Custom Settings - Apply user CSS/JavaScript"
+    "message": "Custom Settings - Apply user CSS"
   },
   "developmentBackground": {
     "message": "Development Background"
@@ -225,12 +222,9 @@
     "message": "Extension activated on YouTube."
   },
   "footerText": {
-    "message": "YouTube™ Player Extension v2.1.2 - © 2025~2026 SOIV Studio"
+    "message": "YouTube™ Player Extension v2.1.3 - © 2025~2026 SOIV Studio"
   },
   "customThemePlaceholder": {
     "message": "/* Enter your custom CSS code here */\n.ytp-chrome-bottom { \n  background: rgba(0,0,0,0.8) !important; \n}"
-  },
-  "customScriptsPlaceholder": {
-    "message": "// Enter your custom JavaScript code here"
   }
 }

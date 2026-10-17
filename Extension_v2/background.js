@@ -9,6 +9,11 @@ class BackgroundManager {
       installDate: null
     };
 
+    // 제거된 기능의 설정 키 (업데이트 시 storage에서 정리)
+    this.removedSettingKeys = [
+      'customScripts' // 커스텀 스크립트 기능 제거 (MV3에서 문자열 코드 실행 불가)
+    ];
+
     this.init();
   }
 
@@ -55,6 +60,11 @@ class BackgroundManager {
 
       if (Object.keys(missingSettings).length > 0) {
         await chrome.storage.sync.set(missingSettings);
+      }
+
+      const staleKeys = this.removedSettingKeys.filter(key => key in existingSettings);
+      if (staleKeys.length > 0) {
+        await chrome.storage.sync.remove(staleKeys);
       }
     } catch (error) {
     }

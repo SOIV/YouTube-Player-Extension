@@ -26,7 +26,6 @@
     enableLoopButton: false,
 
     // 고급 설정
-    customScripts: '',
     customTheme: '',
     debugMode: false
   });

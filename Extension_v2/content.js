@@ -33,7 +33,7 @@ class YouTubePlayerEnhancer {
 
       await this.initFeatureModules();
 
-      this.applyCustomSettings(['customTheme', 'customScripts']);
+      this.applyCustomSettings(['customTheme']);
 
       this.startMainLoop();
 
@@ -129,10 +129,6 @@ class YouTubePlayerEnhancer {
     if (changedKeys.includes('customTheme')) {
       this.applyCustomTheme();
     }
-
-    if (changedKeys.includes('customScripts')) {
-      this.executeCustomScript();
-    }
   }
 
   applyCustomTheme() {
@@ -150,23 +146,6 @@ class YouTubePlayerEnhancer {
     style.id = this.customThemeStyleId;
     style.textContent = customTheme;
     (document.head || document.documentElement).appendChild(style);
-  }
-
-  executeCustomScript() {
-    const customScripts = this.settingsManager.getSetting('customScripts', '');
-    if (typeof customScripts !== 'string' || !customScripts.trim()) {
-      return;
-    }
-
-    try {
-      const runCustomScript = new Function('player', 'settings', customScripts);
-      runCustomScript(
-        this.domCache.get('player'),
-        this.settingsManager.settings
-      );
-    } catch (error) {
-      this.logError('Custom script execution failed:', error);
-    }
   }
 
   startMainLoop() {
