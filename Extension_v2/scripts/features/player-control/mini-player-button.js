@@ -6,50 +6,24 @@ class SmallPlayerButtonController {
     this.domCache = domCache;
     this.eventManager = eventManager;
 
-    this.currentLang = this.detectYouTubeLanguage();
-    this.translations = this.getTranslations();
-  }
-
-  detectYouTubeLanguage() {
-    const htmlLang = document.documentElement.lang;
-    if (htmlLang) {
-      return htmlLang.split('-')[0];
-    }
-
-    if (window.yt && window.yt.config_ && window.yt.config_.HL) {
-      return window.yt.config_.HL.split('-')[0];
-    }
-
-    const cookies = document.cookie.split(';');
-    for (let cookie of cookies) {
-      const [name, value] = cookie.trim().split('=');
-      if (name === 'PREF') {
-        const match = value.match(/hl=([^&]+)/);
-        if (match) {
-          return match[1].split('-')[0];
-        }
-      }
-    }
-
-    const browserLang = navigator.language || navigator.userLanguage;
-    return browserLang.split('-')[0];
-  }
-
-  getTranslations() {
-    return {
+    this.locale = new window.YouTubeEnhancer.PlayerLocale({
       ko: { smallPlayer: '소형 플레이어' },
       en: { smallPlayer: 'Miniplayer' },
       ja: { smallPlayer: 'ミニプレーヤー' },
       zh: { smallPlayer: '迷你播放器' }
-    };
+    });
+    this.applyTask = new window.YouTubeEnhancer.RetryTask(() => this.applySmallPlayerButtonSettings());
+
+    // 우클릭 메뉴에서 가져온 아이콘 (한 번만 가져오도록 캐시)
+    this.cachedMenuSvg = null;
+    this.menuSvgLookupDone = false;
+
+    // 우클릭 메뉴의 소형 플레이어 항목을 찾기 위한 키워드 (소문자 비교)
+    this.menuItemKeywords = ['소형', '미니', 'mini', 'small', 'ミニ', '迷你'];
   }
 
   t(key) {
-    const lang = this.currentLang;
-    if (this.translations[lang] && this.translations[lang][key]) {
-      return this.translations[lang][key];
-    }
-    return this.translations.en[key] || this.translations.ko[key] || key;
+    return this.locale.t(key);
   }
 
   isEnabled() {
@@ -62,38 +36,37 @@ class SmallPlayerButtonController {
 
   setupSmallPlayerButton() {
     this.eventManager.addEventListener(document, 'yt-navigate-finish', () => {
-      setTimeout(() => {
-        if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-          this.applySmallPlayerButtonSettings();
-        }
-      }, 1000);
+      if (window.YouTubeEnhancer.isWatchPage()) {
+        this.applyTask.schedule(1000);
+      } else {
+        this.applyTask.cancel();
+      }
     });
 
-    if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-      setTimeout(() => {
-        this.applySmallPlayerButtonSettings();
-      }, 2000);
+    if (window.YouTubeEnhancer.isWatchPage()) {
+      this.applyTask.schedule(2000);
     }
   }
 
+  // 플레이어 컨트롤이 아직 없으면 false를 반환해 재시도
   applySmallPlayerButtonSettings() {
     try {
       if (this.settings.getSetting('enableSmallPlayerButton')) {
-        this.addSmallPlayerButton();
+        return this.addSmallPlayerButton();
       }
     } catch (error) {
     }
+    return true;
   }
 
   addSmallPlayerButton() {
-    if (!this.settings.getSetting('enableSmallPlayerButton')) return;
+    if (!this.settings.getSetting('enableSmallPlayerButton')) return true;
 
     try {
-      const controlsRightContainer = document.querySelector('.ytp-right-controls-right');
-      if (!controlsRightContainer) return;
+      const controlsRightContainer = this.domCache.queryInPlayer('.ytp-right-controls-right');
+      if (!controlsRightContainer) return false;
 
-      const existingButton = document.querySelector('.ytp-efyt-small-player-button');
-      if (existingButton) existingButton.remove();
+      document.querySelectorAll('.ytp-efyt-small-player-button').forEach(button => button.remove());
 
       const smallPlayerButton = document.createElement('button');
       smallPlayerButton.className = 'ytp-efyt-small-player-button ytp-button';
@@ -105,7 +78,7 @@ class SmallPlayerButtonController {
       smallPlayerButton.setAttribute('data-tooltip-target-id', 'ytp-small-player-button');
 
       const clonedSvg = this.getSmallPlayerSvgFromMenu();
-      
+
       if (clonedSvg) {
         smallPlayerButton.appendChild(clonedSvg);
       } else {
@@ -128,57 +101,70 @@ class SmallPlayerButtonController {
         controlsRightContainer.appendChild(smallPlayerButton);
       }
 
+      return true;
     } catch (error) {
+      return true;
     }
   }
 
+  isSmallPlayerMenuItem(item) {
+    const text = (item.textContent || '').trim().toLowerCase();
+    const ariaLabel = (item.getAttribute('aria-label') || '').toLowerCase();
+    return this.menuItemKeywords.some(keyword => text.includes(keyword) || ariaLabel.includes(keyword));
+  }
+
+  findSmallPlayerMenuItem(contextMenu) {
+    const menuItems = contextMenu.querySelectorAll('.ytp-menuitem');
+    for (const item of menuItems) {
+      if (this.isSmallPlayerMenuItem(item)) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  openContextMenu() {
+    const video = this.domCache.get('video');
+    if (!video) return false;
+
+    video.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 100,
+      clientY: 100
+    }));
+    return true;
+  }
+
   getSmallPlayerSvgFromMenu() {
+    // 메뉴를 열어 아이콘을 가져오는 동작은 화면 깜빡임이 생기므로 페이지당 한 번만 수행
+    if (this.menuSvgLookupDone) {
+      return this.cachedMenuSvg ? this.cachedMenuSvg.cloneNode(true) : null;
+    }
+
     try {
+      // 메뉴가 한 번 만들어진 뒤에는 숨겨진 상태로 DOM에 남아 있으므로 그대로 읽는다
       let contextMenu = document.querySelector('.ytp-popup.ytp-contextmenu');
       const menuWasOpen = !!contextMenu;
-      
-      if (!contextMenu) {
-        const video = document.querySelector('video');
-        if (!video) return null;
-        
-        video.dispatchEvent(new MouseEvent('contextmenu', {
-          bubbles: true,
-          cancelable: true,
-          clientX: 100,
-          clientY: 100
-        }));
-        
+
+      if (!menuWasOpen) {
+        if (!this.openContextMenu()) return null;
         contextMenu = document.querySelector('.ytp-popup.ytp-contextmenu');
         if (!contextMenu) return null;
       }
 
-      const menuItems = contextMenu.querySelectorAll('.ytp-menuitem');
-      
-      for (const item of menuItems) {
-        const label = item.querySelector('.ytp-menuitem-label');
-        if (label) {
-          const text = label.textContent.trim();
-          if (text.includes('소형') || text.toLowerCase().includes('miniplayer')) {
-            const svg = item.querySelector('svg');
-            if (svg) {
-              const cloned = svg.cloneNode(true);
-              
-              if (!menuWasOpen) {
-                setTimeout(() => document.body.click(), 50);
-              }
-              
-              return cloned;
-            }
-          }
-        }
-      }
-      
+      this.menuSvgLookupDone = true;
+
+      const item = this.findSmallPlayerMenuItem(contextMenu);
+      const svg = item ? item.querySelector('svg') : null;
+      this.cachedMenuSvg = svg ? svg.cloneNode(true) : null;
+
       if (!menuWasOpen) {
         setTimeout(() => document.body.click(), 50);
       }
-      
-      return null;
-      
+
+      return this.cachedMenuSvg ? this.cachedMenuSvg.cloneNode(true) : null;
+
     } catch (error) {
       return null;
     }
@@ -186,17 +172,9 @@ class SmallPlayerButtonController {
 
   triggerSmallPlayerFromMenu() {
     try {
-      const video = document.querySelector('video');
-      if (!video) {
+      if (!this.openContextMenu()) {
         return;
       }
-
-      video.dispatchEvent(new MouseEvent('contextmenu', {
-        bubbles: true,
-        cancelable: true,
-        clientX: 100,
-        clientY: 100
-      }));
 
       setTimeout(() => {
         this.clickSmallPlayerMenuItem();
@@ -213,33 +191,15 @@ class SmallPlayerButtonController {
         return;
       }
 
-      const menuItems = contextMenu.querySelectorAll('.ytp-menuitem');
-      let smallPlayerItem = null;
-
-      for (const item of menuItems) {
-        const text = item.textContent.trim();
-        const ariaLabel = item.getAttribute('aria-label') || '';
-        
-        if (text.includes('소형') || 
-            text.includes('미니') ||
-            text.includes('mini') || 
-            text.includes('small') ||
-            text.includes('picture') ||
-            ariaLabel.includes('소형') ||
-            ariaLabel.includes('mini') ||
-            ariaLabel.includes('small')) {
-          smallPlayerItem = item;
-          break;
-        }
-      }
+      const smallPlayerItem = this.findSmallPlayerMenuItem(contextMenu);
 
       if (smallPlayerItem) {
         smallPlayerItem.click();
-        
+
         setTimeout(() => {
           document.body.click();
         }, 50);
-        
+
       } else {
         document.body.click();
       }
@@ -255,16 +215,17 @@ class SmallPlayerButtonController {
       if (existingButton) {
         existingButton.remove();
       }
-      
+
       if (this.settings.getSetting('enableSmallPlayerButton')) {
-        setTimeout(() => {
-          this.addSmallPlayerButton();
-        }, 100);
+        this.applyTask.schedule(100);
+      } else {
+        this.applyTask.cancel();
       }
     }
   }
 
   cleanup() {
+    this.applyTask.cancel();
     const smallPlayerButton = document.querySelector('.ytp-efyt-small-player-button');
     if (smallPlayerButton) smallPlayerButton.remove();
   }

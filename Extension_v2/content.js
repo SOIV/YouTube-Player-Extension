@@ -3,12 +3,12 @@
 class YouTubePlayerEnhancer {
   constructor() {
     this.isInitialized = false;
-    this.modules = {};
-    
+    this.modules = [];
+
     this.settingsManager = null;
     this.domCache = null;
     this.eventManager = null;
-    
+
     this.audioCompressorController = null;
     this.stereoPanningController = null;
     this.pipButtonController = null;
@@ -16,142 +16,112 @@ class YouTubePlayerEnhancer {
     this.loopButtonController = null;
     this.floatingPlayerController = null;
     this.customThemeStyleId = 'ytpe-custom-theme';
-    
+
     this.mainLoopInterval = null;
-    
+    this.storageChangeHandler = null;
+
     this.init();
   }
 
   async init() {
     try {
-      
       await this.initCoreManagers();
-      
+
       await this.loadSettings();
-      
-      this.setupMessageListener();
-      
+
+      this.setupStorageListener();
+
       await this.initFeatureModules();
 
       this.applyCustomSettings(['customTheme', 'customScripts']);
-      
+
       this.startMainLoop();
-      
+
       this.isInitialized = true;
-      
+
     } catch (error) {
+      this.logError('Initialization failed:', error);
     }
   }
 
   async initCoreManagers() {
     this.domCache = new window.YouTubeEnhancer.DOMCache();
-    
+
     this.eventManager = new window.YouTubeEnhancer.EventManager();
-    
+
     this.settingsManager = new window.YouTubeEnhancer.SettingsManager();
-    
   }
 
   async loadSettings() {
     await this.settingsManager.loadSettings();
   }
 
-  setupMessageListener() {
-    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (message.action === 'settingChanged' && message.key !== undefined) {
-        this.settingsManager.settings[message.key] = message.value;
-        this.notifyModulesOfSettingsChange([message.key]);
-        sendResponse({ success: true });
+  // 설정 변경은 chrome.storage.onChanged 한 경로로만 받는다.
+  // (popup 직접 메시지 + background 중계를 함께 쓰면 같은 변경이 여러 번 적용됨)
+  setupStorageListener() {
+    this.storageChangeHandler = (changes, areaName) => {
+      if (areaName !== 'sync') {
+        return;
       }
 
-      if (message.action === 'settingsChanged') {
-        
-        Object.keys(message.changes).forEach(key => {
-          const change = message.changes[key];
-          if (change.newValue !== undefined) {
-            this.settingsManager.settings[key] = change.newValue;
-          }
-        });
-        
-        this.notifyModulesOfSettingsChange(Object.keys(message.changes));
-        
-        sendResponse({ success: true });
+      const changedKeys = this.settingsManager.applyStorageChanges(changes);
+      if (changedKeys.length > 0) {
+        this.notifyModulesOfSettingsChange(changedKeys);
       }
-      return true;
-    });
+    };
+
+    chrome.storage.onChanged.addListener(this.storageChangeHandler);
   }
 
   async initFeatureModules() {
-    
-    this.audioCompressorController = new window.YouTubeEnhancer.AudioCompressorController(
-      this.settingsManager,
-      this.domCache,
-      this.eventManager
-    );
-    await this.audioCompressorController.init();
-    
-    this.stereoPanningController = new window.YouTubeEnhancer.StereoPanningController(
-      this.settingsManager,
-      this.domCache,
-      this.eventManager
-    );
-    await this.stereoPanningController.init();
-    
-    this.pipButtonController = new window.YouTubeEnhancer.PIPButtonController(
-      this.settingsManager,
-      this.domCache,
-      this.eventManager
-    );
-    this.pipButtonController.init();
-    
-    this.smallPlayerButtonController = new window.YouTubeEnhancer.SmallPlayerButtonController(
-      this.settingsManager,
-      this.domCache,
-      this.eventManager
-    );
-    this.smallPlayerButtonController.init();
+    const { YouTubeEnhancer } = window;
 
-    this.loopButtonController = new window.YouTubeEnhancer.LoopButtonController(
-      this.settingsManager,
-      this.domCache,
-      this.eventManager
-    );
-    this.loopButtonController.init();
+    this.audioCompressorController = await this.createModule(YouTubeEnhancer.AudioCompressorController);
+    this.stereoPanningController = await this.createModule(YouTubeEnhancer.StereoPanningController);
+    this.pipButtonController = await this.createModule(YouTubeEnhancer.PIPButtonController);
+    this.smallPlayerButtonController = await this.createModule(YouTubeEnhancer.SmallPlayerButtonController);
+    this.loopButtonController = await this.createModule(YouTubeEnhancer.LoopButtonController);
+    this.floatingPlayerController = await this.createModule(YouTubeEnhancer.FloatingPlayerController);
+  }
 
-    this.floatingPlayerController = new window.YouTubeEnhancer.FloatingPlayerController(
-      this.settingsManager,
-      this.domCache,
-      this.eventManager
-    );
-    this.floatingPlayerController.init();
-    
+  // 모듈 하나가 실패해도 나머지 기능은 계속 초기화되도록 개별 처리
+  async createModule(ModuleClass) {
+    if (typeof ModuleClass !== 'function') {
+      return null;
+    }
+
+    try {
+      const module = new ModuleClass(this.settingsManager, this.domCache, this.eventManager);
+      this.modules.push(module);
+      await module.init();
+      return module;
+    } catch (error) {
+      this.logError(`Failed to initialize ${ModuleClass.name}:`, error);
+      return null;
+    }
+  }
+
+  forEachModule(methodName, ...args) {
+    this.modules.forEach((module) => {
+      if (typeof module[methodName] !== 'function') {
+        return;
+      }
+
+      try {
+        const result = module[methodName](...args);
+        if (result && typeof result.catch === 'function') {
+          result.catch((error) => {
+            this.logError(`${module.constructor.name}.${methodName} failed:`, error);
+          });
+        }
+      } catch (error) {
+        this.logError(`${module.constructor.name}.${methodName} failed:`, error);
+      }
+    });
   }
 
   notifyModulesOfSettingsChange(changedKeys) {
-    if (this.audioCompressorController) {
-      this.audioCompressorController.onSettingsChanged(changedKeys);
-    }
-
-    if (this.stereoPanningController) {
-      this.stereoPanningController.onSettingsChanged(changedKeys);
-    }
-
-    if (this.pipButtonController) {
-      this.pipButtonController.onSettingsChanged(changedKeys);
-    }
-    
-    if (this.smallPlayerButtonController) {
-      this.smallPlayerButtonController.onSettingsChanged(changedKeys);
-    }
-
-    if (this.loopButtonController) {
-      this.loopButtonController.onSettingsChanged(changedKeys);
-    }
-
-    if (this.floatingPlayerController) {
-      this.floatingPlayerController.onSettingsChanged(changedKeys);
-    }
-
+    this.forEachModule('onSettingsChanged', changedKeys);
     this.applyCustomSettings(changedKeys);
   }
 
@@ -172,7 +142,7 @@ class YouTubePlayerEnhancer {
     }
 
     const customTheme = this.settingsManager.getSetting('customTheme', '');
-    if (!customTheme || !customTheme.trim()) {
+    if (typeof customTheme !== 'string' || !customTheme.trim()) {
       return;
     }
 
@@ -184,7 +154,7 @@ class YouTubePlayerEnhancer {
 
   executeCustomScript() {
     const customScripts = this.settingsManager.getSetting('customScripts', '');
-    if (!customScripts || !customScripts.trim()) {
+    if (typeof customScripts !== 'string' || !customScripts.trim()) {
       return;
     }
 
@@ -195,19 +165,16 @@ class YouTubePlayerEnhancer {
         this.settingsManager.settings
       );
     } catch (error) {
-      if (this.settingsManager.getSetting('debugMode')) {
-        console.error('Custom script execution failed:', error);
-      }
+      this.logError('Custom script execution failed:', error);
     }
   }
 
   startMainLoop() {
     this.mainLoopInterval = this.eventManager.addInterval(() => {
-      if (window.location.pathname.includes('/watch')) {
+      if (window.YouTubeEnhancer.isWatchPage()) {
         this.runPeriodicChecks();
       }
     }, 30000);
-    
   }
 
   runPeriodicChecks() {
@@ -216,44 +183,34 @@ class YouTubePlayerEnhancer {
     }
   }
 
+  logError(...args) {
+    if (this.settingsManager && this.settingsManager.getSetting('debugMode')) {
+      console.error('[YouTubePlayerEnhancer]', ...args);
+    }
+  }
+
   cleanup() {
-    
+    if (this.storageChangeHandler) {
+      try {
+        chrome.storage.onChanged.removeListener(this.storageChangeHandler);
+      } catch (error) {
+      }
+      this.storageChangeHandler = null;
+    }
+
     if (this.mainLoopInterval) {
       this.eventManager.removeInterval(this.mainLoopInterval);
     }
-    
-    if (this.audioCompressorController) {
-      this.audioCompressorController.cleanup();
-    }
-    
-    if (this.stereoPanningController) {
-      this.stereoPanningController.cleanup();
-    }
-    
-    if (this.pipButtonController) {
-      this.pipButtonController.cleanup();
-    }
-    
-    if (this.smallPlayerButtonController) {
-      this.smallPlayerButtonController.cleanup();
-    }
 
-    if (this.loopButtonController) {
-      this.loopButtonController.cleanup();
-    }
+    this.forEachModule('cleanup');
 
-    if (this.floatingPlayerController) {
-      this.floatingPlayerController.cleanup();
-    }
-    
     if (this.eventManager) {
       this.eventManager.cleanup();
     }
-    
+
     if (this.domCache) {
       this.domCache.clear();
     }
-    
   }
 }
 
@@ -265,7 +222,12 @@ if (document.readyState === 'loading') {
   window.youTubeEnhancer = new YouTubePlayerEnhancer();
 }
 
-window.addEventListener('beforeunload', () => {
+// beforeunload는 취소될 수 있어(페이지가 남아 있는데 기능만 정리됨) 실제로 페이지를 떠날 때만 정리
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted) {
+    return;
+  }
+
   if (window.youTubeEnhancer) {
     window.youTubeEnhancer.cleanup();
   }

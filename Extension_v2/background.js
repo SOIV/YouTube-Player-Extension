@@ -1,21 +1,11 @@
 // YouTube Player Extension - Background Service Worker
 
+importScripts('scripts/core/defaults.js');
+
 class BackgroundManager {
   constructor() {
     this.defaultSettings = {
-      enableCompressor: false,
-      volumeBoost: 100,
-      compressorRatio: 12,
-      enableStereoPan: false,
-      stereoPan: 0,
-      popupPlayer: false,
-      miniPlayerSize: '480x270',
-      miniPlayerPosition: 'top-right',
-      enablePIP: true,
-      enableSmallPlayerButton: true,
-      customScripts: '',
-      customTheme: '',
-      debugMode: false,
+      ...globalThis.YouTubeEnhancer.DEFAULT_SETTINGS,
       installDate: null
     };
 
@@ -26,6 +16,8 @@ class BackgroundManager {
     this.setupEventListeners();
   }
 
+  // 설정 변경 알림은 content script가 chrome.storage.onChanged로 직접 받으므로
+  // background에서는 설치/업데이트 시 기본값 기록만 담당한다.
   setupEventListeners() {
     chrome.runtime.onInstalled.addListener((details) => {
       if (details.reason === 'install') {
@@ -33,10 +25,6 @@ class BackgroundManager {
       } else if (details.reason === 'update') {
         this.handleUpdate();
       }
-    });
-
-    chrome.storage.onChanged.addListener((changes, namespace) => {
-      this.handleStorageChange(changes, namespace);
     });
   }
 
@@ -53,31 +41,24 @@ class BackgroundManager {
   async handleUpdate() {
     try {
       const existingSettings = await chrome.storage.sync.get();
-      await chrome.storage.sync.set({
-        ...this.defaultSettings,
-        ...existingSettings,
-        installDate: existingSettings.installDate || new Date().toISOString()
+      // 기존 값은 유지하고, 새 버전에서 추가된 키만 기본값으로 채운다
+      const missingSettings = {};
+      Object.keys(this.defaultSettings).forEach((key) => {
+        if (existingSettings[key] === undefined) {
+          missingSettings[key] = this.defaultSettings[key];
+        }
       });
+
+      if (!existingSettings.installDate) {
+        missingSettings.installDate = new Date().toISOString();
+      }
+
+      if (Object.keys(missingSettings).length > 0) {
+        await chrome.storage.sync.set(missingSettings);
+      }
     } catch (error) {
     }
   }
-
-  handleStorageChange(changes, namespace) {
-    if (namespace !== 'sync') {
-      return;
-    }
-
-    chrome.tabs.query({ url: '*://*.youtube.com/*' }, (tabs) => {
-      tabs.forEach((tab) => {
-        chrome.tabs.sendMessage(tab.id, {
-          action: 'settingsChanged',
-          changes
-        }).catch(() => {
-        });
-      });
-    });
-  }
-
 }
 
 new BackgroundManager();

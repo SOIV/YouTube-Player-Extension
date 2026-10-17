@@ -116,6 +116,9 @@
   "resetSettings": {
     "message": "Reset"
   },
+  "resetSettingsConfirm": {
+    "message": "Reset all settings? This cannot be undone."
+  },
   "settingSaveFailed": {
     "message": "Failed to save setting."
   },

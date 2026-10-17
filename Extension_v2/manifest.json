@@ -16,6 +16,7 @@
     {
       "matches": ["*://*.youtube.com/*"],
       "js": [
+        "scripts/core/defaults.js",
         "scripts/core/base.js",
         "scripts/core/settings.js",
         "scripts/core/audio-pipeline.js",

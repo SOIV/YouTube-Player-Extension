@@ -1,23 +1,43 @@
-// YouTube Player Enhancer - Floating Player Module (Debug Version)
+// YouTube Player Enhancer - Floating Player Module
 
 class FloatingPlayerController {
   constructor(settingsManager, domCache, eventManager) {
     this.settings = settingsManager;
     this.domCache = domCache;
     this.eventManager = eventManager;
-    
-    this.boundProgressHandler = this.updateFloatingPlayerProgress.bind(this);
-    
+
+    this.sizeOptions = [
+      '256x144',
+      '320x180',
+      '400x225',
+      '426x240',
+      '480x270',
+      '560x315',
+      '640x360',
+      '720x405',
+      '854x480',
+      '960x540'
+    ];
+    this.positionOptions = [
+      'top-left',
+      'top-center',
+      'top-right',
+      'bottom-left',
+      'bottom-center',
+      'bottom-right'
+    ];
+
+    this.handleVideoResize = this.updateVideoAspectRatio.bind(this);
+    this.boundVideo = null;
+
     this.currentPlayerContainer = null;
-    this.lastSize = null;
-    this.lastPosition = null;
     this.originalPlayerParent = null;
     this.originalPlayerNextSibling = null;
     this.isPlayerDetached = false;
-    
+
     this.intersectionObserver = null;
     this.mutationObserver = null;
-    
+
     this.lastKnownPlayerState = {
       isMiniPlayer: false,
       isPIP: false
@@ -26,6 +46,12 @@ class FloatingPlayerController {
     this.isFloatingActive = false;
     this.pipEnterHandler = null;
     this.pipLeaveHandler = null;
+
+    // 지연 실행 작업 (중복 예약 방지 + 플레이어가 늦게 생성되는 경우 재시도)
+    this.applyTask = new window.YouTubeEnhancer.RetryTask(() => this.applyFloatingPlayerSettings(), { attempts: 1 });
+    this.leaveTask = new window.YouTubeEnhancer.RetryTask(() => this.handleLeaveWatchPage(), { attempts: 1 });
+    this.observerTask = new window.YouTubeEnhancer.RetryTask(() => this.setupFloatingPlayerObserver());
+    this.reinitTask = new window.YouTubeEnhancer.RetryTask(() => this.reinitObserverIfIdle(), { attempts: 1 });
   }
 
   isDebugEnabled() {
@@ -59,26 +85,37 @@ class FloatingPlayerController {
       this.domCache.delete('player');
       this.domCache.delete('video');
 
-      setTimeout(() => {
-        if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-          this.log('Page navigation detected, applying settings');
-          this.applyFloatingPlayerSettings();
-        } else {
-          this.log('Navigated away from watch/live page, deactivating floating player');
-          if (document.body.classList.contains('efyt-floating-player')) {
-            this.deactivateFloatingPlayer();
-            this.cleanupObservers();
-          }
-        }
-      }, 1000);
+      this.cancelPendingTasks();
+
+      if (window.YouTubeEnhancer.isWatchPage()) {
+        this.log('Page navigation detected, applying settings');
+        this.applyTask.schedule(1000);
+      } else {
+        this.leaveTask.schedule(1000);
+      }
     });
 
-    if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-      setTimeout(() => {
-        this.log('Initial setup on watch page');
-        this.applyFloatingPlayerSettings();
-      }, 2000);
+    if (window.YouTubeEnhancer.isWatchPage()) {
+      this.log('Initial setup on watch page');
+      this.applyTask.schedule(2000);
     }
+  }
+
+  handleLeaveWatchPage() {
+    if (window.YouTubeEnhancer.isWatchPage()) return;
+
+    this.log('Navigated away from watch/live page, deactivating floating player');
+    if (this.isFloatingActive || document.body.classList.contains('efyt-floating-player')) {
+      this.deactivateFloatingPlayer();
+      this.cleanupObservers();
+    }
+  }
+
+  cancelPendingTasks() {
+    this.applyTask.cancel();
+    this.leaveTask.cancel();
+    this.observerTask.cancel();
+    this.reinitTask.cancel();
   }
 
   applyFloatingPlayerSettings() {
@@ -113,39 +150,26 @@ class FloatingPlayerController {
     this.addFloatingPlayerCSS();
     this.updateFloatingPlayerClasses();
 
-    setTimeout(() => {
-      this.setupFloatingPlayerObserver();
-    }, 1000);
+    // 플로팅 상태로 다음 영상으로 넘어간 경우 새 영상 기준으로 비율 갱신
+    if (this.isFloatingActive) {
+      this.bindVideoEvents(this.domCache.get('video'));
+      this.updateVideoAspectRatio();
+    }
+
+    this.observerTask.schedule(1000);
+  }
+
+  removeFloatingPlayerClasses() {
+    this.sizeOptions.forEach(size => {
+      document.body.classList.remove(`efyt-floating-player-${size}`);
+    });
+    this.positionOptions.forEach(pos => {
+      document.body.classList.remove(`efyt-floating-player-${pos}`);
+    });
   }
 
   updateFloatingPlayerClasses() {
-    const sizeClasses = [
-      '256x144',
-      '320x180',
-      '400x225',
-      '426x240',
-      '480x270',
-      '560x315',
-      '640x360',
-      '720x405',
-      '854x480',
-      '960x540'
-    ];
-    const positionClasses = [
-      'top-left',
-      'top-center',
-      'top-right',
-      'bottom-left',
-      'bottom-center',
-      'bottom-right'
-    ];
-
-    sizeClasses.forEach(size => {
-      document.body.classList.remove(`efyt-floating-player-${size}`);
-    });
-    positionClasses.forEach(pos => {
-      document.body.classList.remove(`efyt-floating-player-${pos}`);
-    });
+    this.removeFloatingPlayerClasses();
 
     document.body.classList.add(
       `efyt-floating-player-${this.settings.getSetting('miniPlayerSize')}`,
@@ -153,24 +177,38 @@ class FloatingPlayerController {
     );
   }
 
+  getNativePlayerState() {
+    const player = this.domCache.get('player');
+    return {
+      isMiniPlayer: player ? player.classList.contains('ytp-player-minimized') : false,
+      isPIP: document.pictureInPictureElement !== null
+    };
+  }
+
+  // #player-container가 아직 없으면 false를 반환해 재시도
   setupFloatingPlayerObserver() {
+    if (!this.settings.getSetting('popupPlayer') || !window.YouTubeEnhancer.isWatchPage()) {
+      return true;
+    }
+
     if (this.isCurrentlyInShorts()) {
       this.log('Shorts detected, skipping observer setup');
-      return;
+      return true;
     }
 
     const playerContainer = document.querySelector('#player-container');
     if (!playerContainer) {
       this.log('Player container not found');
-      return;
+      return false;
     }
 
     this.log('Setting up IntersectionObserver');
-    
+
     // 기존 observer 정리
     this.cleanupObservers();
-    
+
     this.currentPlayerContainer = playerContainer;
+    this.lastKnownPlayerState = this.getNativePlayerState();
 
     // IntersectionObserver 설정
     this.intersectionObserver = new IntersectionObserver((entries) => {
@@ -178,7 +216,7 @@ class FloatingPlayerController {
         return;
       }
 
-      const entry = entries[0];
+      const entry = entries[entries.length - 1];
       const video = this.domCache.get('video');
       const player = this.domCache.get('player');
 
@@ -208,7 +246,7 @@ class FloatingPlayerController {
         return;
       }
 
-      const isWatchOrLive = window.location.pathname.includes('/watch') || window.location.pathname.includes('/live');
+      const isWatchOrLive = window.YouTubeEnhancer.isWatchPage();
       const scrollY = window.scrollY;
       const playerHeight = playerContainer.offsetHeight;
 
@@ -232,100 +270,112 @@ class FloatingPlayerController {
     const player = this.domCache.get('player');
     if (player) {
       this.log('Setting up MutationObserver for player state');
-      
+
       this.mutationObserver = new MutationObserver((mutations) => {
-        mutations.forEach((mutation) => {
-          if (mutation.attributeName === 'class') {
-            const isMiniPlayer = player.classList.contains('ytp-player-minimized');
-            const isPIP = document.pictureInPictureElement !== null;
+        if (!mutations.some(mutation => mutation.attributeName === 'class')) {
+          return;
+        }
 
-            // 상태 변화 감지
-            if (this.lastKnownPlayerState.isMiniPlayer !== isMiniPlayer ||
-                this.lastKnownPlayerState.isPIP !== isPIP) {
-              
-              this.log('Player state changed:', {
-                wasMiniPlayer: this.lastKnownPlayerState.isMiniPlayer,
-                isMiniPlayer,
-                wasPIP: this.lastKnownPlayerState.isPIP,
-                isPIP
-              });
-              
-              // miniplayer나 PIP에서 일반 모드로 돌아온 경우
-              if ((this.lastKnownPlayerState.isMiniPlayer && !isMiniPlayer) ||
-                  (this.lastKnownPlayerState.isPIP && !isPIP)) {
-                
-                this.log('Returned from miniplayer/PIP, reinitializing...');
-                
-                // floating player 비활성화
-                this.deactivateFloatingPlayer();
-                
-                // Observer 완전 재설정
-                setTimeout(() => {
-                  // player를 다시 가져와서 최신 상태 확인
-                  const currentPlayer = this.domCache.get('player');
-                  const currentIsMiniPlayer = currentPlayer ? currentPlayer.classList.contains('ytp-player-minimized') : false;
-                  const currentIsPIP = document.pictureInPictureElement !== null;
-                  
-                  this.log('Checking state for reinit:', {
-                    isShorts: this.isCurrentlyInShorts(),
-                    isMiniPlayer: currentIsMiniPlayer,
-                    isPIP: currentIsPIP
-                  });
-                  
-                  if (!this.isCurrentlyInShorts() && 
-                      !currentIsMiniPlayer &&
-                      !currentIsPIP) {
-                    this.log('Reinitializing observer after miniplayer exit');
-                    this.setupFloatingPlayerObserver();
-                  } else {
-                    this.log('Skipping reinit - conditions not met');
-                  }
-                }, 300);
-              }
-              
-              // miniplayer나 PIP 활성화된 경우
-              if ((!this.lastKnownPlayerState.isMiniPlayer && isMiniPlayer) ||
-                  (!this.lastKnownPlayerState.isPIP && isPIP)) {
-                this.log('Entering miniplayer/PIP mode');
-                this.deactivateFloatingPlayer();
-              }
+        const { isMiniPlayer, isPIP } = this.getNativePlayerState();
 
-              this.lastKnownPlayerState.isMiniPlayer = isMiniPlayer;
-              this.lastKnownPlayerState.isPIP = isPIP;
-            }
-          }
+        // 상태 변화 감지
+        if (this.lastKnownPlayerState.isMiniPlayer === isMiniPlayer &&
+            this.lastKnownPlayerState.isPIP === isPIP) {
+          return;
+        }
+
+        this.log('Player state changed:', {
+          wasMiniPlayer: this.lastKnownPlayerState.isMiniPlayer,
+          isMiniPlayer,
+          wasPIP: this.lastKnownPlayerState.isPIP,
+          isPIP
         });
+
+        // miniplayer나 PIP에서 일반 모드로 돌아온 경우
+        if ((this.lastKnownPlayerState.isMiniPlayer && !isMiniPlayer) ||
+            (this.lastKnownPlayerState.isPIP && !isPIP)) {
+          this.log('Returned from miniplayer/PIP, reinitializing...');
+
+          // floating player 비활성화 후 observer 재설정
+          this.deactivateFloatingPlayer();
+          this.reinitTask.schedule(300);
+        }
+
+        // miniplayer나 PIP 활성화된 경우
+        if ((!this.lastKnownPlayerState.isMiniPlayer && isMiniPlayer) ||
+            (!this.lastKnownPlayerState.isPIP && isPIP)) {
+          this.log('Entering miniplayer/PIP mode');
+          this.deactivateFloatingPlayer();
+        }
+
+        this.lastKnownPlayerState.isMiniPlayer = isMiniPlayer;
+        this.lastKnownPlayerState.isPIP = isPIP;
       });
 
-      this.mutationObserver.observe(player, { 
+      this.mutationObserver.observe(player, {
         attributes: true,
         attributeFilter: ['class']
       });
-      
+
       this.log('MutationObserver setup complete');
     }
 
     // PIP 이벤트 리스너 추가
-    const pipEnterHandler = () => {
+    this.pipEnterHandler = () => {
       this.log('PIP entered via event');
+      this.lastKnownPlayerState.isPIP = true;
       this.deactivateFloatingPlayer();
     };
-    
-    const pipLeaveHandler = () => {
+
+    // PIP 종료 후 스크롤 위치에 맞게 플로팅 상태를 다시 판단
+    this.pipLeaveHandler = () => {
       this.log('PIP left via event');
-      setTimeout(() => {
-        if (!this.isCurrentlyInShorts()) {
-          this.log('Checking state after PIP exit...');
-        }
-      }, 100);
+      this.lastKnownPlayerState.isPIP = false;
+      this.reinitTask.schedule(300);
     };
-    
-    document.addEventListener('enterpictureinpicture', pipEnterHandler);
-    document.addEventListener('leavepictureinpicture', pipLeaveHandler);
-    
-    // cleanup을 위해 참조 저장
-    this.pipEnterHandler = pipEnterHandler;
-    this.pipLeaveHandler = pipLeaveHandler;
+
+    document.addEventListener('enterpictureinpicture', this.pipEnterHandler, true);
+    document.addEventListener('leavepictureinpicture', this.pipLeaveHandler, true);
+
+    return true;
+  }
+
+  // miniplayer/PIP 종료 후 observer 재설정 (조건이 맞을 때만)
+  reinitObserverIfIdle() {
+    const { isMiniPlayer, isPIP } = this.getNativePlayerState();
+
+    this.log('Checking state for reinit:', {
+      isShorts: this.isCurrentlyInShorts(),
+      isMiniPlayer,
+      isPIP
+    });
+
+    if (!this.isCurrentlyInShorts() && !isMiniPlayer && !isPIP) {
+      this.log('Reinitializing observer after miniplayer/PIP exit');
+      this.observerTask.schedule(0);
+    } else {
+      this.log('Skipping reinit - conditions not met');
+    }
+  }
+
+  bindVideoEvents(video) {
+    if (this.boundVideo === video) return;
+
+    this.unbindVideoEvents();
+    if (!video) return;
+
+    // 영상 해상도(세로/가로)가 바뀌면 플로팅 비율을 다시 계산
+    video.addEventListener('loadedmetadata', this.handleVideoResize);
+    video.addEventListener('resize', this.handleVideoResize);
+    this.boundVideo = video;
+  }
+
+  unbindVideoEvents() {
+    if (!this.boundVideo) return;
+
+    this.boundVideo.removeEventListener('loadedmetadata', this.handleVideoResize);
+    this.boundVideo.removeEventListener('resize', this.handleVideoResize);
+    this.boundVideo = null;
   }
 
   // 플로팅 플레이어 활성화
@@ -333,19 +383,13 @@ class FloatingPlayerController {
     if (this.isFloatingActive) return;
     this.isFloatingActive = true;
     this.log('Activating floating player...');
-    const video = this.domCache.get('video');
-    
-    if (video) {
-      video.removeEventListener('timeupdate', this.boundProgressHandler);
-      video.addEventListener('timeupdate', this.boundProgressHandler);
-      this.updateFloatingPlayerProgress();
-    }
-    
+
+    this.bindVideoEvents(this.domCache.get('video'));
     this.detachMoviePlayer();
     document.body.classList.add('efyt-floating-player');
     this.updateVideoAspectRatio();
     window.dispatchEvent(new Event('resize'));
-    
+
     this.log('Floating player activated');
   }
 
@@ -354,17 +398,13 @@ class FloatingPlayerController {
     if (!this.isFloatingActive && !document.body.classList.contains('efyt-floating-player')) return;
     this.isFloatingActive = false;
     this.log('Deactivating floating player...');
-    const video = this.domCache.get('video');
-    
-    if (video) {
-      video.removeEventListener('timeupdate', this.boundProgressHandler);
-    }
-    
+
+    this.unbindVideoEvents();
     this.reattachMoviePlayer();
     document.body.classList.remove('efyt-floating-player');
     document.body.classList.remove('efyt-floating-player-vertical');
     window.dispatchEvent(new Event('resize'));
-    
+
     this.log('Floating player deactivated');
   }
 
@@ -385,23 +425,18 @@ class FloatingPlayerController {
     }
 
     if (this.pipEnterHandler) {
-      document.removeEventListener('enterpictureinpicture', this.pipEnterHandler);
+      document.removeEventListener('enterpictureinpicture', this.pipEnterHandler, true);
       this.pipEnterHandler = null;
     }
     if (this.pipLeaveHandler) {
-      document.removeEventListener('leavepictureinpicture', this.pipLeaveHandler);
+      document.removeEventListener('leavepictureinpicture', this.pipLeaveHandler, true);
       this.pipLeaveHandler = null;
-    }
-
-    if (this.currentPlayerContainer && this.currentPlayerContainer.efytObserver) {
-      this.currentPlayerContainer.efytObserver.disconnect();
-      delete this.currentPlayerContainer.efytObserver;
     }
   }
 
   isCurrentlyInShorts() {
     // URL이 /watch 또는 /live면 무조건 shorts가 아님
-    if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
+    if (window.YouTubeEnhancer.isWatchPage()) {
       return false;
     }
 
@@ -434,11 +469,9 @@ class FloatingPlayerController {
       return;
     }
 
-    const video = this.domCache.get('video');
-    if (!video) return;
-
-    if (video.videoWidth === 0 || video.videoHeight === 0) {
-      setTimeout(() => this.updateVideoAspectRatio(), 500);
+    // 해상도 정보가 아직 없으면 loadedmetadata/resize 이벤트에서 다시 호출됨
+    const video = this.boundVideo || this.domCache.get('video');
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
       return;
     }
 
@@ -458,28 +491,10 @@ class FloatingPlayerController {
     document.documentElement.style.setProperty('--efyt-floating-player-aspect-ratio', aspectRatio);
   }
 
-  updateFloatingPlayerProgress() {
-    const video = this.domCache.get('video');
-    const progressBar = document.querySelector('#efyt-progress');
-
-    if (video && progressBar) {
-      if (video.duration > 0) {
-        progressBar.value = video.currentTime / video.duration;
-      }
-    }
-  }
-
   addFloatingPlayerCSS() {
-    const currentSize = this.settings.getSetting('miniPlayerSize');
-    const currentPosition = this.settings.getSetting('miniPlayerPosition');
-    const existingStyle = document.getElementById('efyt-floating-player-styles');
-
-    if (existingStyle && this.lastSize === currentSize && this.lastPosition === currentPosition) {
+    // 스타일 내용은 크기/위치와 무관하게 동일하므로 한 번만 추가 (크기/위치는 body 클래스로 전환)
+    if (document.getElementById('efyt-floating-player-styles')) {
       return;
-    }
-
-    if (existingStyle) {
-      existingStyle.remove();
     }
 
     const style = document.createElement('style');
@@ -611,49 +626,6 @@ class FloatingPlayerController {
         right: 24px !important;
         top: auto !important;
         left: auto !important;
-      }
-
-      body.efyt-floating-player #efyt-progress {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 4px;
-        z-index: 100;
-        -webkit-appearance: none;
-        appearance: none;
-        background: transparent;
-        cursor: pointer;
-        opacity: 0;
-        transition: opacity 0.2s;
-      }
-
-      body.efyt-floating-player #movie_player:not(.ytp-fullscreen):hover #efyt-progress {
-        opacity: 1;
-      }
-
-      body.efyt-floating-player #efyt-progress::-webkit-slider-thumb {
-        -webkit-appearance: none;
-        appearance: none;
-        width: 0;
-        height: 0;
-      }
-
-      body.efyt-floating-player #efyt-progress::-moz-range-thumb {
-        width: 0;
-        height: 0;
-        border: none;
-        background: transparent;
-      }
-
-      body.efyt-floating-player #efyt-progress::-webkit-slider-runnable-track {
-        height: 4px;
-        background: linear-gradient(to right, #f00 var(--progress, 0%), rgba(255, 255, 255, 0.3) var(--progress, 0%));
-      }
-
-      body.efyt-floating-player #efyt-progress::-moz-range-track {
-        height: 4px;
-        background: linear-gradient(to right, #f00 var(--progress, 0%), rgba(255, 255, 255, 0.3) var(--progress, 0%));
       }
 
       body.efyt-floating-player.efyt-floating-player-256x144 #movie_player:not(.ytp-fullscreen) {
@@ -801,49 +773,30 @@ class FloatingPlayerController {
       }
     `;
 
-    document.head.appendChild(style);
-    this.lastSize = currentSize;
-    this.lastPosition = currentPosition;
-
-    this.addFloatingPlayerElements();
-  }
-
-  addFloatingPlayerElements() {
-    const player = this.domCache.get('player');
-    if (player && !document.querySelector('#efyt-progress')) {
-      const progressBar = document.createElement('input');
-      progressBar.type = 'range';
-      progressBar.id = 'efyt-progress';
-      progressBar.min = '0';
-      progressBar.max = '1';
-      progressBar.step = '0.01';
-      progressBar.value = '0';
-      player.appendChild(progressBar);
-
-      progressBar.addEventListener('input', (e) => {
-        const video = this.domCache.get('video');
-        if (video && video.duration > 0) {
-          video.currentTime = e.target.value * video.duration;
-        }
-      });
-    }
+    (document.head || document.documentElement).appendChild(style);
   }
 
   onSettingsChanged(changedSettings) {
     const floatingPlayerSettings = ['popupPlayer', 'miniPlayerSize', 'miniPlayerPosition'];
     const hasFloatingPlayerChanges = changedSettings.some(key => floatingPlayerSettings.includes(key));
-    
-    if (hasFloatingPlayerChanges) {
-      this.log('Settings changed:', changedSettings);
-      setTimeout(() => {
-        this.applyFloatingPlayerSettings();
-      }, 500);
+
+    if (!hasFloatingPlayerChanges) {
+      return;
+    }
+
+    this.log('Settings changed:', changedSettings);
+
+    // 끄는 경우는 어느 페이지에서든 정리, 켜는 경우는 시청 페이지에서만 적용 (그 외는 다음 이동 시 적용)
+    if (!this.isEnabled() || window.YouTubeEnhancer.isWatchPage()) {
+      this.applyTask.schedule(500);
     }
   }
 
   cleanup() {
     this.log('Cleanup called');
-    
+
+    this.cancelPendingTasks();
+
     const style = document.getElementById('efyt-floating-player-styles');
     if (style) {
       style.remove();
@@ -852,28 +805,13 @@ class FloatingPlayerController {
     this.cleanupObservers();
     this.currentPlayerContainer = null;
 
+    this.unbindVideoEvents();
+    this.reattachMoviePlayer();
+    this.isFloatingActive = false;
+
     document.body.classList.remove('efyt-floating-player');
     document.body.classList.remove('efyt-floating-player-vertical');
-    const positionClasses = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'];
-    positionClasses.forEach(pos => {
-      document.body.classList.remove(`efyt-floating-player-${pos}`);
-    });
-    const sizeClasses = ['256x144', '320x180', '400x225', '426x240', '480x270', '560x315', '640x360', '720x405', '854x480', '960x540'];
-    sizeClasses.forEach(size => {
-      document.body.classList.remove(`efyt-floating-player-${size}`);
-    });
-
-    const video = this.domCache.get('video');
-    if (video) {
-      video.removeEventListener('timeupdate', this.boundProgressHandler);
-    }
-
-    this.reattachMoviePlayer();
-
-    const progressBar = document.querySelector('#efyt-progress');
-    if (progressBar) {
-      progressBar.remove();
-    }
+    this.removeFloatingPlayerClasses();
   }
 
   detachMoviePlayer() {
@@ -895,30 +833,31 @@ class FloatingPlayerController {
     if (!this.isPlayerDetached) return;
 
     const moviePlayer = document.querySelector('#movie_player');
-    if (!moviePlayer) {
-      this.isPlayerDetached = false;
-      this.originalPlayerParent = null;
-      this.originalPlayerNextSibling = null;
+    const parent = this.originalPlayerParent && document.contains(this.originalPlayerParent)
+      ? this.originalPlayerParent
+      : (document.querySelector('ytd-player') || document.querySelector('#player-container'));
+    const nextSibling = this.originalPlayerNextSibling;
+
+    this.isPlayerDetached = false;
+    this.originalPlayerParent = null;
+    this.originalPlayerNextSibling = null;
+
+    if (!moviePlayer) return;
+
+    // YouTube가 그 사이 플레이어를 다른 곳(네이티브 miniplayer 등)으로 옮겼다면 건드리지 않음
+    if (moviePlayer.parentElement !== document.body) {
+      this.log('Player was moved by YouTube, skipping reattach');
       return;
     }
 
-    let parent = this.originalPlayerParent;
-    if (!parent || !document.contains(parent)) {
-      parent = document.querySelector('ytd-player') || document.querySelector('#player-container');
-    }
-
     if (parent) {
-      if (this.originalPlayerNextSibling && parent.contains(this.originalPlayerNextSibling)) {
-        parent.insertBefore(moviePlayer, this.originalPlayerNextSibling);
+      if (nextSibling && nextSibling.parentNode === parent) {
+        parent.insertBefore(moviePlayer, nextSibling);
       } else {
         parent.appendChild(moviePlayer);
       }
       this.log('Player reattached to original parent');
     }
-
-    this.isPlayerDetached = false;
-    this.originalPlayerParent = null;
-    this.originalPlayerNextSibling = null;
   }
 }
 

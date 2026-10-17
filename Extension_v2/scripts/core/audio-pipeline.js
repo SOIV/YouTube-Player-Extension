@@ -11,11 +11,17 @@ class AudioPipeline {
     this.compressorNode = null;
     this.stereoPannerNode = null;
     this.connectedVideoElement = null;
+    this.routedSource = null;
+    this.routedKey = null;
+
+    // createMediaElementSource는 요소당 한 번만 호출 가능하므로 생성한 소스를 보관
+    this.sourceNodes = new WeakMap();
 
     this.videoPlayHandler = null;
     this.videoPlayHandlerTarget = null;
-    this.documentClickHandler = null;
+    this.userActivationHandler = null;
     this.visibilityChangeHandler = null;
+    this.stateChangeHandler = null;
     this.navigationHandler = null;
     this.reconnectTimer = null;
 
@@ -40,7 +46,7 @@ class AudioPipeline {
     );
   }
 
-  async ensureReady() {
+  ensureReady() {
     if (!this.isAnyEffectEnabled()) {
       this.applySettings();
       return;
@@ -49,10 +55,19 @@ class AudioPipeline {
     try {
       this.ensureAudioContext();
       this.ensureAudioNodes();
-      await this.connectToVideo();
       this.setupUserActivationListeners();
+
+      // 컨텍스트가 아직 시작되지 않은 상태에서 video를 연결하면 사용자 입력 전까지 소리가 나지 않으므로
+      // 처음 연결은 컨텍스트가 running이 된 뒤(statechange)로 미룬다.
+      if (!this.sourceNode && this.audioContext.state !== 'running') {
+        this.resumeContext();
+        return;
+      }
+
+      this.connectToVideo();
       this.routeAudioGraph();
       this.applySettings();
+      this.resumeContext();
     } catch (error) {
       this.logError('Failed to initialize audio pipeline:', error);
     }
@@ -63,7 +78,18 @@ class AudioPipeline {
       return;
     }
 
+    this.removeContextListeners();
+
     this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    this.sourceNodes = new WeakMap();
+    this.sourceNode = null;
+    this.connectedVideoElement = null;
+    this.routedSource = null;
+    this.routedKey = null;
+    this.gainNode = null;
+    this.compressorNode = null;
+    this.stereoPannerNode = null;
+
     this.setupAudioContextLifecycle();
   }
 
@@ -88,14 +114,24 @@ class AudioPipeline {
   }
 
   setupAudioContextLifecycle() {
-    if (this.visibilityChangeHandler) return;
+    if (!this.audioContext) return;
 
-    this.visibilityChangeHandler = () => {
-      if (!this.audioContext || this.audioContext.state !== 'suspended') {
+    this.stateChangeHandler = () => {
+      if (!this.audioContext || this.audioContext.state !== 'running') {
         return;
       }
 
-      if (!document.hidden && this.isAnyEffectEnabled()) {
+      // 지연해 두었던 첫 연결을 컨텍스트 시작 시점에 수행
+      if (!this.sourceNode && this.isAnyEffectEnabled()) {
+        this.ensureReady();
+      }
+    };
+    this.audioContext.addEventListener('statechange', this.stateChangeHandler);
+
+    if (this.visibilityChangeHandler) return;
+
+    this.visibilityChangeHandler = () => {
+      if (!document.hidden && this.shouldKeepRunning()) {
         this.resumeContext();
       }
     };
@@ -103,7 +139,19 @@ class AudioPipeline {
     document.addEventListener('visibilitychange', this.visibilityChangeHandler);
   }
 
-  async connectToVideo() {
+  removeContextListeners() {
+    if (this.audioContext && this.stateChangeHandler) {
+      this.audioContext.removeEventListener('statechange', this.stateChangeHandler);
+    }
+    this.stateChangeHandler = null;
+  }
+
+  // video가 컨텍스트에 연결되어 있으면 효과가 꺼져 있어도 컨텍스트가 돌아가야 소리가 난다
+  shouldKeepRunning() {
+    return !!this.sourceNode || this.isAnyEffectEnabled();
+  }
+
+  connectToVideo() {
     const videoElement = this.getCurrentVideo();
     if (!videoElement || !this.audioContext) {
       return false;
@@ -113,10 +161,19 @@ class AudioPipeline {
       return true;
     }
 
-    this.disconnectSource();
+    // 이전 video는 효과 없이 바로 출력되도록 우회 연결 (연결을 끊기만 하면 그 요소는 계속 무음이 됨)
+    this.bypassCurrentSource();
 
     try {
-      this.sourceNode = this.audioContext.createMediaElementSource(videoElement);
+      let sourceNode = this.sourceNodes.get(videoElement);
+      if (sourceNode) {
+        sourceNode.disconnect();
+      } else {
+        sourceNode = this.audioContext.createMediaElementSource(videoElement);
+        this.sourceNodes.set(videoElement, sourceNode);
+      }
+
+      this.sourceNode = sourceNode;
       this.connectedVideoElement = videoElement;
       return true;
     } catch (error) {
@@ -129,6 +186,19 @@ class AudioPipeline {
       this.connectedVideoElement = null;
       return false;
     }
+  }
+
+  bypassCurrentSource() {
+    if (!this.sourceNode) return;
+
+    try {
+      this.sourceNode.disconnect();
+      this.sourceNode.connect(this.audioContext.destination);
+    } catch (error) {
+    }
+
+    this.sourceNode = null;
+    this.connectedVideoElement = null;
   }
 
   disconnectSource() {
@@ -144,20 +214,13 @@ class AudioPipeline {
   }
 
   getCurrentVideo() {
-    const currentVideo = document.querySelector('#movie_player video') ||
-                         document.querySelector('.html5-video-player video') ||
-                         document.querySelector('video');
-    const cachedVideo = this.domCache ? this.domCache.get('video') : null;
-
-    if (currentVideo && cachedVideo && currentVideo !== cachedVideo && this.domCache) {
-      this.domCache.delete('video');
+    if (this.domCache) {
+      return this.domCache.get('video');
     }
 
-    if (currentVideo) {
-      return currentVideo;
-    }
-
-    return cachedVideo && document.contains(cachedVideo) ? cachedVideo : null;
+    return document.querySelector('#movie_player video') ||
+           document.querySelector('.html5-video-player video') ||
+           document.querySelector('video');
   }
 
   setupNavigationListener() {
@@ -182,6 +245,15 @@ class AudioPipeline {
       return;
     }
 
+    const useCompressor = !!(this.settings.getSetting('enableCompressor') && this.compressorNode);
+    const useStereoPan = !!(this.settings.getSetting('enableStereoPan') && this.stereoPannerNode);
+    const routeKey = `${useCompressor}:${useStereoPan}`;
+
+    // 연결 구성이 같으면 다시 연결하지 않음 (슬라이더 조정 때마다 재연결하면 소리가 끊길 수 있음)
+    if (this.routedSource === this.sourceNode && this.routedKey === routeKey) {
+      return;
+    }
+
     this.disconnectGraphNodes();
 
     try {
@@ -189,17 +261,19 @@ class AudioPipeline {
 
       let currentNode = this.gainNode;
 
-      if (this.settings.getSetting('enableCompressor') && this.compressorNode) {
+      if (useCompressor) {
         currentNode.connect(this.compressorNode);
         currentNode = this.compressorNode;
       }
 
-      if (this.settings.getSetting('enableStereoPan') && this.stereoPannerNode) {
+      if (useStereoPan) {
         currentNode.connect(this.stereoPannerNode);
         currentNode = this.stereoPannerNode;
       }
 
       currentNode.connect(this.audioContext.destination);
+      this.routedSource = this.sourceNode;
+      this.routedKey = routeKey;
     } catch (error) {
       this.logError('Failed to route audio graph:', error);
     }
@@ -213,6 +287,17 @@ class AudioPipeline {
       } catch (error) {
       }
     });
+    this.routedSource = null;
+    this.routedKey = null;
+  }
+
+  // 잘못된 값(가져오기한 설정 등)이 들어와도 오디오 노드에 NaN이 전달되지 않도록 보정
+  getNumberSetting(key, fallback, min, max) {
+    const value = Number(this.settings.getSetting(key, fallback));
+    if (!Number.isFinite(value)) {
+      return fallback;
+    }
+    return Math.max(min, Math.min(max, value));
   }
 
   applySettings() {
@@ -223,28 +308,27 @@ class AudioPipeline {
     const currentTime = this.audioContext.currentTime;
 
     try {
-      const volumePercent = this.settings.getSetting('volumeBoost', 100);
+      const volumePercent = this.getNumberSetting('volumeBoost', 100, 50, 200);
       const gainValue = this.settings.getSetting('enableCompressor') ? volumePercent / 100 : 1;
       this.gainNode.gain.setValueAtTime(gainValue, currentTime);
 
       if (this.compressorNode) {
-        const ratio = this.settings.getSetting('compressorRatio', 12);
+        const ratio = this.getNumberSetting('compressorRatio', 12, 1, 20);
         this.compressorNode.ratio.setValueAtTime(ratio, currentTime);
       }
 
       if (this.stereoPannerNode) {
         const panValue = this.settings.getSetting('enableStereoPan')
-          ? this.settings.getSetting('stereoPan', 0) / 100
+          ? this.getNumberSetting('stereoPan', 0, -100, 100) / 100
           : 0;
-        const clampedPan = Math.max(-1, Math.min(1, panValue));
-        this.stereoPannerNode.pan.setValueAtTime(clampedPan, currentTime);
+        this.stereoPannerNode.pan.setValueAtTime(panValue, currentTime);
       }
     } catch (error) {
       this.logError('Failed to apply audio settings:', error);
     }
   }
 
-  async onSettingsChanged(changedSettings) {
+  onSettingsChanged(changedSettings) {
     const audioSettings = [
       'enableCompressor',
       'volumeBoost',
@@ -258,10 +342,11 @@ class AudioPipeline {
     }
 
     if (this.isAnyEffectEnabled()) {
-      await this.ensureReady();
+      this.ensureReady();
       return;
     }
 
+    // 효과를 모두 끈 경우: 이미 연결된 video는 원음(gain 1)으로 그대로 출력
     this.routeAudioGraph();
     this.applySettings();
   }
@@ -283,42 +368,50 @@ class AudioPipeline {
       clearTimeout(this.reconnectTimer);
     }
 
-    this.reconnectTimer = setTimeout(async () => {
+    this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.domCache) {
         this.domCache.delete('video');
         this.domCache.delete('player');
       }
-      await this.ensureReady();
+      this.ensureReady();
     }, 250);
   }
 
   setupUserActivationListeners() {
     const videoElement = this.getCurrentVideo();
 
-    if (this.videoPlayHandler && this.videoPlayHandlerTarget) {
-      this.videoPlayHandlerTarget.removeEventListener('play', this.videoPlayHandler);
-    }
+    if (this.videoPlayHandlerTarget !== videoElement) {
+      if (this.videoPlayHandler && this.videoPlayHandlerTarget) {
+        this.videoPlayHandlerTarget.removeEventListener('play', this.videoPlayHandler);
+      }
 
-    this.videoPlayHandler = () => {
-      this.resumeContext();
-    };
-    this.videoPlayHandlerTarget = videoElement || null;
-
-    if (videoElement) {
-      videoElement.addEventListener('play', this.videoPlayHandler);
-    }
-
-    if (!this.documentClickHandler) {
-      this.documentClickHandler = () => {
+      this.videoPlayHandler = () => {
         this.resumeContext();
       };
-      document.addEventListener('click', this.documentClickHandler);
+      this.videoPlayHandlerTarget = videoElement || null;
+
+      if (videoElement) {
+        videoElement.addEventListener('play', this.videoPlayHandler);
+      }
+    }
+
+    // 클릭뿐 아니라 키보드(스페이스바/K 등)로 재생하는 경우도 사용자 입력으로 처리
+    if (!this.userActivationHandler) {
+      this.userActivationHandler = () => {
+        this.resumeContext();
+      };
+      document.addEventListener('click', this.userActivationHandler, true);
+      document.addEventListener('keydown', this.userActivationHandler, true);
     }
   }
 
   async resumeContext() {
     if (!this.audioContext || this.audioContext.state !== 'suspended') {
+      return;
+    }
+
+    if (!this.shouldKeepRunning()) {
       return;
     }
 
@@ -342,9 +435,10 @@ class AudioPipeline {
       this.videoPlayHandler = null;
     }
 
-    if (this.documentClickHandler) {
-      document.removeEventListener('click', this.documentClickHandler);
-      this.documentClickHandler = null;
+    if (this.userActivationHandler) {
+      document.removeEventListener('click', this.userActivationHandler, true);
+      document.removeEventListener('keydown', this.userActivationHandler, true);
+      this.userActivationHandler = null;
     }
 
     if (this.visibilityChangeHandler) {
@@ -357,14 +451,17 @@ class AudioPipeline {
       this.navigationHandler = null;
     }
 
+    this.removeContextListeners();
     this.disconnectGraphNodes();
     this.disconnectSource();
 
     if (this.audioContext && this.audioContext.state !== 'closed') {
-      this.audioContext.close();
+      this.audioContext.close().catch(() => {
+      });
     }
 
     this.audioContext = null;
+    this.sourceNodes = new WeakMap();
     this.gainNode = null;
     this.compressorNode = null;
     this.stereoPannerNode = null;

@@ -3,36 +3,7 @@
 class SettingsManager {
   constructor() {
     this.settings = {};
-    this.defaultSettings = {
-      // 버그 수정 관련 (모두 제거됨)
-      
-      // 오디오 설정
-      enableCompressor: false, // 오디오 컴프레서 ON/OFF
-      volumeBoost: 100, // 100% = 기본값
-      compressorRatio: 12, // 컴프레서 비율 (1:1 ~ 20:1)
-
-      enableStereoPan: false, // 스테레오 패닝 ON/OFF
-      stereoPan: 0, // -100 (왼쪽) ~ 100 (오른쪽)
-      
-      // 팝업/플로팅 재생기
-      popupPlayer: false,
-      miniPlayerSize: '480x270', // 256x144, 320x180, 400x225, 426x240, 480x270, 560x315, 640x360, 720x405, 960x540
-      miniPlayerPosition: 'top-right', // top-left, top-right, bottom-left, bottom-right
-      
-      // Picture-in-Picture 설정
-      enablePIP: true,
-      
-      // 소형 플레이어 버튼 설정
-      enableSmallPlayerButton: true,
-
-      // 반복 재생 버튼 설정
-      enableLoopButton: false,
-      
-      // 고급 설정
-      customScripts: '',
-      customTheme: '',
-      debugMode: false
-    };
+    this.defaultSettings = { ...window.YouTubeEnhancer.DEFAULT_SETTINGS };
   }
 
   async loadSettings() {
@@ -48,6 +19,28 @@ class SettingsManager {
 
   getSetting(key, defaultValue = null) {
     return this.settings[key] ?? defaultValue;
+  }
+
+  // chrome.storage.onChanged의 changes를 반영하고 변경된 키 목록을 반환
+  applyStorageChanges(changes) {
+    const changedKeys = [];
+
+    Object.keys(changes).forEach((key) => {
+      const change = changes[key];
+
+      if (Object.prototype.hasOwnProperty.call(change, 'newValue')) {
+        this.settings[key] = change.newValue;
+      } else if (Object.prototype.hasOwnProperty.call(this.defaultSettings, key)) {
+        // 키가 삭제된 경우 (설정 초기화 등) 기본값으로 복원
+        this.settings[key] = this.defaultSettings[key];
+      } else {
+        delete this.settings[key];
+      }
+
+      changedKeys.push(key);
+    });
+
+    return changedKeys;
   }
 }
 

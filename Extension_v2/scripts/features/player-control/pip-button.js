@@ -8,70 +8,20 @@ class PIPButtonController {
     this.nativePIPButton = null;
     this.pipCommandsSetup = false;
 
-    // 언어 감지 및 다국어 텍스트 초기화
-    this.currentLang = this.detectYouTubeLanguage();
-    this.translations = this.getTranslations();
+    // YouTube 표시 언어 기준 툴팁 텍스트
+    this.locale = new window.YouTubeEnhancer.PlayerLocale({
+      ko: { pipMode: 'PIP 모드' },
+      en: { pipMode: 'Picture in Picture' },
+      ja: { pipMode: 'ピクチャー イン ピクチャー' },
+      zh: { pipMode: '画中画模式' }
+    });
+    this.applyTask = new window.YouTubeEnhancer.RetryTask(() => this.applyPIPSettings());
     this.handlePIPButtonClick = this.handlePIPButtonClick.bind(this);
     this.handlePIPStateChange = this.updatePIPButtonState.bind(this);
   }
 
-  // 유튜브 언어 감지
-  detectYouTubeLanguage() {
-    // 방법 1: HTML lang 속성
-    const htmlLang = document.documentElement.lang;
-    if (htmlLang) {
-      return htmlLang.split('-')[0]; // 'ko-KR' -> 'ko'
-    }
-
-    // 방법 2: YouTube 내부 설정
-    if (window.yt && window.yt.config_ && window.yt.config_.HL) {
-      return window.yt.config_.HL.split('-')[0];
-    }
-
-    // 방법 3: 쿠키에서 읽기
-    const cookies = document.cookie.split(';');
-    for (let cookie of cookies) {
-      const [name, value] = cookie.trim().split('=');
-      if (name === 'PREF') {
-        const match = value.match(/hl=([^&]+)/);
-        if (match) {
-          return match[1].split('-')[0];
-        }
-      }
-    }
-
-    // 방법 4: 브라우저 언어
-    const browserLang = navigator.language || navigator.userLanguage;
-    return browserLang.split('-')[0];
-  }
-
-  // 다국어 텍스트 정의
-  getTranslations() {
-    return {
-      ko: {
-        pipMode: 'PIP 모드'
-      },
-      en: {
-        pipMode: 'Picture in Picture'
-      },
-      ja: {
-        pipMode: 'ピクチャー イン ピクチャー'
-      },
-      zh: {
-        pipMode: '画中画模式'
-      }
-    };
-  }
-
-  // 번역 텍스트 가져오기
   t(key) {
-    const lang = this.currentLang;
-    // 현재 언어에 해당하는 텍스트가 있으면 사용, 없으면 영어 사용
-    if (this.translations[lang] && this.translations[lang][key]) {
-      return this.translations[lang][key];
-    }
-    // 영어도 없으면 한국어 사용 (기본값)
-    return this.translations.en[key] || this.translations.ko[key] || key;
+    return this.locale.t(key);
   }
 
   // PIP 기능이 필요한지 확인
@@ -87,37 +37,40 @@ class PIPButtonController {
   setupPIP() {
     // YouTube 페이지 변경 감지
     this.eventManager.addEventListener(document, 'yt-navigate-finish', () => {
-      setTimeout(() => {
-        if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-          this.applyPIPSettings();
-        }
-      }, 1000);
+      if (window.YouTubeEnhancer.isWatchPage()) {
+        this.applyTask.schedule(1000);
+      } else {
+        this.applyTask.cancel();
+      }
     });
 
     // 초기 적용
-    if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-      setTimeout(() => {
-        this.applyPIPSettings();
-      }, 2000);
+    if (window.YouTubeEnhancer.isWatchPage()) {
+      this.applyTask.schedule(2000);
     }
   }
 
+  // 플레이어 컨트롤이 아직 없으면 false를 반환해 재시도
   applyPIPSettings() {
     try {
-      if (this.settings.getSetting('enablePIP')) {
-        this.addPIPButton();
-        this.setupPIPCommands();
+      if (!this.settings.getSetting('enablePIP')) {
+        return true;
       }
+
+      const added = this.addPIPButton();
+      this.setupPIPCommands();
+      return added;
     } catch (error) {
+      return true;
     }
   }
 
   addPIPButton() {
-    if (!this.settings.getSetting('enablePIP')) return;
+    if (!this.settings.getSetting('enablePIP')) return true;
 
     try {
-      // YouTube 기본 PIP 버튼 찾기 및 하이재킹
-      const nativePIPButton = document.querySelector('.ytp-pip-button');
+      // YouTube 기본 PIP 버튼 찾기 및 하이재킹 (메인 플레이어 내부만 대상)
+      const nativePIPButton = this.domCache.queryInPlayer('.ytp-pip-button');
 
       if (nativePIPButton) {
         nativePIPButton.style.display = '';
@@ -130,7 +83,7 @@ class PIPButtonController {
         nativePIPButton.setAttribute('data-tooltip-title', this.t('pipMode'));
 
         // 버튼을 올바른 컨테이너로 이동
-        const controlsRightContainer = document.querySelector('.ytp-right-controls-right');
+        const controlsRightContainer = this.domCache.queryInPlayer('.ytp-right-controls-right');
         const fullscreenButton = controlsRightContainer?.querySelector('.ytp-fullscreen-button');
 
         if (controlsRightContainer && fullscreenButton && nativePIPButton.parentElement !== controlsRightContainer) {
@@ -181,18 +134,17 @@ class PIPButtonController {
           nativePIPButton.dataset.ytpePipBound = 'true';
         }
 
-        return;
+        return true;
       }
 
       // 기본 PIP 버튼이 없으면 커스텀 버튼 생성 (폴백)
 
       // ytp-right-controls-right 안에 버튼을 넣어야 함
-      const controlsRightContainer = document.querySelector('.ytp-right-controls-right');
-      if (!controlsRightContainer) return;
+      const controlsRightContainer = this.domCache.queryInPlayer('.ytp-right-controls-right');
+      if (!controlsRightContainer) return false;
 
       // 기존 커스텀 PIP 버튼 제거
-      const existingButton = document.querySelector('.ytp-efyt-pip-button');
-      if (existingButton) existingButton.remove();
+      document.querySelectorAll('.ytp-efyt-pip-button').forEach(button => button.remove());
 
       // 커스텀 버튼 생성 시에도 다국어 적용
       const pipButton = document.createElement('button');
@@ -225,7 +177,9 @@ class PIPButtonController {
         controlsRightContainer.appendChild(pipButton);
       }
 
+      return true;
     } catch (error) {
+      return true;
     }
   }
 
@@ -288,18 +242,19 @@ class PIPButtonController {
       if (existingPIPButton) {
         existingPIPButton.remove();
       }
-      
+
       if (this.settings.getSetting('enablePIP')) {
-        setTimeout(() => {
-          this.addPIPButton();
-          this.setupPIPCommands();
-        }, 100);
+        this.applyTask.schedule(100);
+      } else {
+        this.applyTask.cancel();
       }
     }
   }
 
   // 정리
   cleanup() {
+    this.applyTask.cancel();
+
     if (this.nativePIPButton) {
       this.nativePIPButton.removeEventListener('click', this.handlePIPButtonClick, true);
       delete this.nativePIPButton.dataset.ytpePipBound;

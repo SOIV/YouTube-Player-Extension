@@ -6,48 +6,20 @@ class LoopButtonController {
     this.domCache = domCache;
     this.eventManager = eventManager;
 
-    this.currentLang = this.detectYouTubeLanguage();
-    this.translations = this.getTranslations();
-    this._loopObserver = null;
-    this._animationTimer = null;
-  }
-
-  detectYouTubeLanguage() {
-    const htmlLang = document.documentElement.lang;
-    if (htmlLang) return htmlLang.split('-')[0];
-
-    if (window.yt && window.yt.config_ && window.yt.config_.HL) {
-      return window.yt.config_.HL.split('-')[0];
-    }
-
-    const cookies = document.cookie.split(';');
-    for (let cookie of cookies) {
-      const [name, value] = cookie.trim().split('=');
-      if (name === 'PREF') {
-        const match = value.match(/hl=([^&]+)/);
-        if (match) return match[1].split('-')[0];
-      }
-    }
-
-    const browserLang = navigator.language || navigator.userLanguage;
-    return browserLang.split('-')[0];
-  }
-
-  getTranslations() {
-    return {
+    this.locale = new window.YouTubeEnhancer.PlayerLocale({
       ko: { loopButton: '반복 재생' },
       en: { loopButton: 'Loop' },
       ja: { loopButton: 'リピート再生' },
       zh: { loopButton: '循环播放' }
-    };
+    });
+    this.applyTask = new window.YouTubeEnhancer.RetryTask(() => this.applyLoopButtonSettings());
+    this._loopObserver = null;
+    this._loopVideo = null;
+    this._animationTimer = null;
   }
 
   t(key) {
-    const lang = this.currentLang;
-    if (this.translations[lang] && this.translations[lang][key]) {
-      return this.translations[lang][key];
-    }
-    return this.translations.en[key] || this.translations.ko[key] || key;
+    return this.locale.t(key);
   }
 
   isEnabled() {
@@ -60,26 +32,33 @@ class LoopButtonController {
 
   setupLoopButton() {
     this.eventManager.addEventListener(document, 'yt-navigate-finish', () => {
-      setTimeout(() => {
-        if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-          this.applyLoopButtonSettings();
-        }
-      }, 1000);
+      if (window.YouTubeEnhancer.isWatchPage()) {
+        this.applyTask.schedule(1000);
+      } else {
+        this.applyTask.cancel();
+      }
     });
 
-    if (window.location.pathname.includes('/watch') || window.location.pathname.includes('/live')) {
-      setTimeout(() => {
-        this.applyLoopButtonSettings();
-      }, 2000);
+    if (window.YouTubeEnhancer.isWatchPage()) {
+      this.applyTask.schedule(2000);
     }
   }
 
+  // 플레이어 컨트롤이 아직 없으면 false를 반환해 재시도
   applyLoopButtonSettings() {
     try {
       if (this.isEnabled()) {
-        this.addLoopButton();
+        return this.addLoopButton();
       }
     } catch (error) {}
+    return true;
+  }
+
+  disconnectLoopObserver() {
+    if (this._loopObserver) {
+      this._loopObserver.disconnect();
+      this._loopObserver = null;
+    }
   }
 
   clearAnimationTimer() {
@@ -91,19 +70,17 @@ class LoopButtonController {
 
   addLoopButton() {
     try {
-      const subtitlesButton = document.querySelector('.ytp-subtitles-button');
-      if (!subtitlesButton) return;
+      // 미리보기/쇼츠 플레이어가 아닌 메인 플레이어의 컨트롤만 대상
+      const subtitlesButton = this.domCache.queryInPlayer('.ytp-subtitles-button');
+      if (!subtitlesButton || !subtitlesButton.parentNode) return false;
 
-      const existing = document.querySelector('.ytp-efyt-loop-button');
-      if (existing) {
+      const existing = document.querySelectorAll('.ytp-efyt-loop-button');
+      if (existing.length > 0) {
         this.clearAnimationTimer();
-        existing.remove();
+        existing.forEach(button => button.remove());
       }
 
-      if (this._loopObserver) {
-        this._loopObserver.disconnect();
-        this._loopObserver = null;
-      }
+      this.disconnectLoopObserver();
 
       const loopButton = document.createElement('button');
       loopButton.className = 'ytp-efyt-loop-button ytp-button';
@@ -129,7 +106,7 @@ class LoopButtonController {
         </svg>
       `;
 
-      const video = document.querySelector('video');
+      const video = this.domCache.get('video');
       if (video && video.loop) {
         loopButton.classList.add('active');
       }
@@ -141,14 +118,22 @@ class LoopButtonController {
 
       subtitlesButton.parentNode.insertBefore(loopButton, subtitlesButton);
 
-      this.watchVideoLoopState(loopButton);
+      this.watchVideoLoopState(loopButton, video);
 
-    } catch (error) {}
+      return true;
+    } catch (error) {
+      return true;
+    }
   }
 
   toggleLoop(button) {
-    const video = document.querySelector('video');
+    const video = this.domCache.get('video');
     if (!video) return;
+
+    // 버튼 생성 후 video 요소가 바뀌었으면 새 요소를 감시하도록 갱신
+    if (this._loopVideo !== video) {
+      this.watchVideoLoopState(button, video);
+    }
 
     const willBeActive = !video.loop;
     video.loop = willBeActive;
@@ -171,8 +156,9 @@ class LoopButtonController {
     }, 1150);
   }
 
-  watchVideoLoopState(button) {
-    const video = document.querySelector('video');
+  watchVideoLoopState(button, video) {
+    this.disconnectLoopObserver();
+    this._loopVideo = video || null;
     if (!video) return;
 
     // YouTube 자체 컨텍스트 메뉴로 loop가 바뀔 때도 버튼 상태 동기화
@@ -195,22 +181,19 @@ class LoopButtonController {
         existing.remove();
       }
 
-      if (this._loopObserver) {
-        this._loopObserver.disconnect();
-        this._loopObserver = null;
-      }
+      this.disconnectLoopObserver();
 
       if (this.isEnabled()) {
-        setTimeout(() => this.addLoopButton(), 100);
+        this.applyTask.schedule(100);
+      } else {
+        this.applyTask.cancel();
       }
     }
   }
 
   cleanup() {
-    if (this._loopObserver) {
-      this._loopObserver.disconnect();
-      this._loopObserver = null;
-    }
+    this.applyTask.cancel();
+    this.disconnectLoopObserver();
     this.clearAnimationTimer();
     const button = document.querySelector('.ytp-efyt-loop-button');
     if (button) button.remove();

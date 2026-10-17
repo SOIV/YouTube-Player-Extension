@@ -119,6 +119,9 @@
   "resetSettings": {
     "message": "초기화"
   },
+  "resetSettingsConfirm": {
+    "message": "모든 설정을 초기화하시겠습니까? 이 작업은 되돌릴 수 없습니다."
+  },
   "settingSaveFailed": {
     "message": "설정 저장에 실패했습니다."
   },

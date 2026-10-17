@@ -2,17 +2,21 @@
 class PopupManager {
   constructor() {
     this.settings = {};
-    
-    // 디바운스 타이머 추가
-    this.sliderDebounceTimer = null;
+    this.defaultSettings = { ...window.YouTubeEnhancer.DEFAULT_SETTINGS };
+
+    // 디바운스 타이머 (설정 키별로 관리해 서로 다른 슬라이더의 저장이 취소되지 않도록 함)
+    this.saveDebounceTimers = new Map();
+    this.pendingSaves = new Map();
     this.statusDebounceTimer = null;
-    
+
     this.init();
   }
 
   async init() {
     await this.loadSettings();
     this.setupUI();
+    // 현재 탭 확인 (setupUI는 가져오기 후에도 호출되므로 여기서 한 번만 실행)
+    this.checkYouTubeTab();
     this.setupTabs();
     this.setupEventListeners();
     this.updateSliderDisplays();
@@ -33,68 +37,21 @@ class PopupManager {
     });
 
     // 슬라이더 값 표시 업데이트
-    this.updateSliderValues();
-    
+    this.updateSliderDisplays();
+
     // placeholder 텍스트 업데이트
     this.updatePlaceholders();
-    
+
     // select 옵션 텍스트 업데이트
     this.updateSelectOptions();
-    
-    // 설정 표시 이름들을 새로 고침하기 위해 getSettingDisplayName 캐시 무효화
-    // (실제로는 함수가 매번 새로 계산하므로 별도 작업 불필요)
-  }
-
-  updateSliderValues() {
-    // 스테레오 패닝 값 표시
-    const panSlider = document.querySelector('[data-setting="stereoPan"]');
-    const panDisplay = document.getElementById('stereoPanValue');
-    if (panSlider && panDisplay) {
-      const value = parseInt(panSlider.value);
-      if (value === 0) {
-        panDisplay.textContent = this.t('center');
-      } else if (value < 0) {
-        panDisplay.textContent = `L${Math.abs(value)}`;
-      } else {
-        panDisplay.textContent = `R${value}`;
-      }
-    }
   }
 
   async loadSettings() {
     try {
-      const result = await chrome.storage.sync.get({
-        // 버그 수정 관련 (모두 제거됨)
-        
-        // 오디오 설정
-        volumeBoost: 100,
-        enableCompressor: false,
-        compressorRatio: 12,
-        enableStereoPan: false,
-        stereoPan: 0,
-        
-        // 팝업/미니 재생기
-        popupPlayer: false,
-        miniPlayerSize: '480x270',
-        miniPlayerPosition: 'top-right',
-        
-        // Picture-in-Picture 설정
-        enablePIP: true,
-        
-        // 소형 플레이어 버튼 설정
-        enableSmallPlayerButton: true,
-
-        // 반복 재생 버튼 설정
-        enableLoopButton: false,
-
-        // 고급 설정
-        customScripts: '',
-        customTheme: '',
-        debugMode: false
-      });
-      
+      const result = await chrome.storage.sync.get(this.defaultSettings);
       this.settings = result;
     } catch (error) {
+      this.settings = { ...this.defaultSettings };
       this.showStatus(this.t('settingsLoadFailed'), 'error');
     }
   }
@@ -128,13 +85,10 @@ class PopupManager {
     // 텍스트에어리어 설정
     document.querySelectorAll('textarea').forEach(textarea => {
       const setting = textarea.dataset.setting;
-      if (this.settings[setting]) {
-        textarea.value = this.settings[setting];
+      if (setting) {
+        textarea.value = typeof this.settings[setting] === 'string' ? this.settings[setting] : '';
       }
     });
-
-    // 현재 탭 확인
-    this.checkYouTubeTab();
   }
 
   setupEventListeners() {
@@ -166,16 +120,31 @@ class PopupManager {
       });
     });
 
-    // 텍스트에어리어 이벤트
+    // 텍스트에어리어 이벤트 - 입력 중에는 디바운싱, 포커스를 잃으면 즉시 저장
     document.querySelectorAll('textarea').forEach(textarea => {
       textarea.addEventListener('input', (e) => {
         this.handleTextareaChange(textarea);
       });
+
+      textarea.addEventListener('change', (e) => {
+        this.flushPendingSave(textarea.dataset.setting);
+      });
+    });
+
+    // 팝업이 닫힐 때 아직 저장되지 않은 입력을 저장
+    window.addEventListener('pagehide', () => {
+      this.flushPendingSaves();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        this.flushPendingSaves();
+      }
     });
 
     // 키보드 단축키
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        this.flushPendingSaves();
         window.close();
       }
     });
@@ -252,14 +221,14 @@ class PopupManager {
       compressorDisplay.textContent = `${compressorSlider.value}:1`;
     }
 
-    // 스테레오 패닝 표시
+    // 스테레오 패닝 표시 (실제 적용값과 같도록 0일 때만 Center)
     const panSlider = document.querySelector('[data-setting="stereoPan"]');
     const panDisplay = document.getElementById('stereoPanValue');
     if (panSlider && panDisplay) {
-      const value = parseInt(panSlider.value);
-      if (value < -10) {
+      const value = parseInt(panSlider.value, 10);
+      if (value < 0) {
         panDisplay.textContent = `L${Math.abs(value)}%`;
-      } else if (value > 10) {
+      } else if (value > 0) {
         panDisplay.textContent = `R${value}%`;
       } else {
         panDisplay.textContent = this.t('center');
@@ -322,7 +291,7 @@ class PopupManager {
   async checkYouTubeTab() {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab.url.includes('youtube.com')) {
+      if (!tab || !tab.url || !tab.url.includes('youtube.com')) {
         this.showStatus(this.t('extensionYouTubeOnly'), 'error');
       } else {
         this.showStatus(this.t('extensionActivated'), 'success');
@@ -375,24 +344,18 @@ class PopupManager {
   }
 
   // 슬라이더 최종 값 저장 및 알림 (디바운싱 적용)
-  async handleSliderChange(slider) {
+  handleSliderChange(slider) {
     const setting = slider.dataset.setting;
-    const newValue = parseInt(slider.value);
-    
-    // 기존 타이머 취소
-    if (this.sliderDebounceTimer) {
-      clearTimeout(this.sliderDebounceTimer);
-    }
-    
+    const newValue = parseInt(slider.value, 10);
+    if (!setting || !Number.isFinite(newValue)) return;
+
+    this.settings[setting] = newValue;
+
     // 디바운싱 적용 (드래그 끝나고 500ms 후 실행)
-    this.sliderDebounceTimer = setTimeout(async () => {
-      // 설정 저장
-      this.settings[setting] = newValue;
-      await this.saveSetting(setting, newValue);
-      
+    this.scheduleSave(setting, newValue, 500, () => {
       // 실시간 표시 업데이트
       this.updateSliderDisplays();
-      
+
       // 오디오 설정은 적용 피드백 (디바운싱 적용)
       if (['volumeBoost', 'stereoPan', 'compressorRatio'].includes(setting)) {
         this.showStatusDebounced(
@@ -400,9 +363,43 @@ class PopupManager {
           'success'
         );
       }
-      
-      this.sliderDebounceTimer = null;
-    }, 500);
+    });
+  }
+
+  // 설정 키별 디바운스 저장 (chrome.storage.sync 쓰기 횟수 제한 대응)
+  scheduleSave(key, value, delay, onSaved = null) {
+    const existingTimer = this.saveDebounceTimers.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+
+    this.pendingSaves.set(key, { value, onSaved });
+    this.saveDebounceTimers.set(key, setTimeout(() => {
+      this.flushPendingSave(key);
+    }, delay));
+  }
+
+  async flushPendingSave(key) {
+    const timer = this.saveDebounceTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      this.saveDebounceTimers.delete(key);
+    }
+
+    const pending = this.pendingSaves.get(key);
+    if (!pending) return;
+    this.pendingSaves.delete(key);
+
+    const saved = await this.saveSetting(key, pending.value);
+    if (saved && pending.onSaved) {
+      pending.onSaved();
+    }
+  }
+
+  flushPendingSaves() {
+    Array.from(this.pendingSaves.keys()).forEach((key) => {
+      this.flushPendingSave(key);
+    });
   }
 
   // 디바운싱이 적용된 상태 표시 메서드
@@ -419,42 +416,24 @@ class PopupManager {
     }, 200);
   }
 
-  async handleTextareaChange(textarea) {
+  // 입력할 때마다 저장하면 쓰기 제한에 걸리고 커스텀 스크립트가 타이핑 중에 실행되므로 디바운싱
+  handleTextareaChange(textarea) {
     const setting = textarea.dataset.setting;
+    if (!setting) return;
+
     const newValue = textarea.value;
-    
     this.settings[setting] = newValue;
-    await this.saveSetting(setting, newValue);
+    this.scheduleSave(setting, newValue, 800);
   }
 
+  // YouTube 탭의 content script는 chrome.storage.onChanged로 변경을 직접 받는다
   async saveSetting(key, value) {
     try {
       await chrome.storage.sync.set({ [key]: value });
-      
-      // 활성 탭에 변경사항 알림
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab && tab.url && tab.url.includes('youtube.com')) {
-        chrome.tabs.sendMessage(tab.id, {
-          action: 'settingsChanged',
-          changes: {
-            [key]: {
-              newValue: value
-            }
-          }
-        }).catch(() => {
-          // 메시지 전송 실패는 무시
-        });
-
-        chrome.tabs.sendMessage(tab.id, {
-          action: 'settingChanged',
-          key,
-          value
-        }).catch(() => {
-          // 메시지 전송 실패는 무시
-        });
-      }
+      return true;
     } catch (error) {
       this.showStatus(this.t('settingSaveFailed'), 'error');
+      return false;
     }
   }
 
@@ -548,20 +527,48 @@ class PopupManager {
 
     try {
       const text = await file.text();
-      const settings = JSON.parse(text);
-      
+      const settings = this.sanitizeImportedSettings(JSON.parse(text));
+      if (!settings || Object.keys(settings).length === 0) {
+        throw new Error('No valid settings');
+      }
+
       await chrome.storage.sync.set(settings);
-      this.settings = settings;
+      this.settings = { ...this.settings, ...settings };
       this.setupUI();
-      
+      this.updateSliderDisplays();
+
       this.showStatus(this.t('settingsImported'), 'success');
     } catch (error) {
       this.showStatus(this.t('settingsImportFailed'), 'error');
+    } finally {
+      // 같은 파일을 다시 선택해도 change 이벤트가 발생하도록 초기화
+      event.target.value = '';
     }
   }
 
+  // 알려진 설정 키 중 기본값과 타입이 같은 값만 가져온다
+  sanitizeImportedSettings(imported) {
+    if (!imported || typeof imported !== 'object' || Array.isArray(imported)) {
+      return null;
+    }
+
+    const sanitized = {};
+    Object.keys(this.defaultSettings).forEach((key) => {
+      if (!Object.prototype.hasOwnProperty.call(imported, key)) return;
+
+      const value = imported[key];
+      const defaultValue = this.defaultSettings[key];
+      if (typeof value !== typeof defaultValue) return;
+      if (typeof value === 'number' && !Number.isFinite(value)) return;
+
+      sanitized[key] = value;
+    });
+
+    return sanitized;
+  }
+
   async resetSettings() {
-    if (confirm('모든 설정을 초기화하시겠습니까? 이 작업은 되돌릴 수 없습니다.')) {
+    if (confirm(this.t('resetSettingsConfirm'))) {
       try {
         await chrome.storage.sync.clear();
         window.location.reload();
