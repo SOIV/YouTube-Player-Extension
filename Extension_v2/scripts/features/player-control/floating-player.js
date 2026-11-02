@@ -488,6 +488,7 @@ class FloatingPlayerController {
       document.body.classList.remove('efyt-floating-player-vertical');
     }
 
+    // 가로 영상도 선택한 크기 안에서 영상 비율에 맞춰 창 크기를 맞춤 (16:9가 아닌 영상이 밀리거나 잘리는 문제 방지)
     document.documentElement.style.setProperty('--efyt-floating-player-aspect-ratio', aspectRatio);
   }
 
@@ -526,62 +527,67 @@ class FloatingPlayerController {
 
       body.efyt-floating-player.efyt-floating-player-256x144 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-256x144 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 256px !important;
-        height: 144px !important;
+        width: min(256px, calc(144px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(144px, calc(256px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-320x180 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-320x180 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 320px !important;
-        height: 180px !important;
+        width: min(320px, calc(180px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(180px, calc(320px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-400x225 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-400x225 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 400px !important;
-        height: 225px !important;
+        width: min(400px, calc(225px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(225px, calc(400px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-426x240 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-426x240 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 426px !important;
-        height: 240px !important;
+        width: min(426px, calc(240px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(240px, calc(426px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-480x270 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-480x270 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 480px !important;
-        height: 270px !important;
+        width: min(480px, calc(270px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(270px, calc(480px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-560x315 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-560x315 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 560px !important;
-        height: 315px !important;
+        width: min(560px, calc(315px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(315px, calc(560px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-640x360 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-640x360 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 640px !important;
-        height: 360px !important;
+        width: min(640px, calc(360px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(360px, calc(640px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-720x405 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-720x405 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 720px !important;
-        height: 405px !important;
+        width: min(720px, calc(405px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(405px, calc(720px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-854x480 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-854x480 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 854px !important;
-        height: 480px !important;
+        width: min(854px, calc(480px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(480px, calc(854px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-960x540 #movie_player:not(.ytp-fullscreen),
       body.efyt-floating-player.efyt-floating-player-960x540 #movie_player:not(.ytp-fullscreen) video.html5-main-video {
-        width: 960px !important;
-        height: 540px !important;
+        width: min(960px, calc(540px * (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+        height: min(540px, calc(960px / (var(--efyt-floating-player-aspect-ratio, 16 / 9)))) !important;
+      }
+
+      body.efyt-floating-player #movie_player:not(.ytp-fullscreen) video.html5-main-video {
+        top: 0 !important;
+        left: 0 !important;
       }
 
       body.efyt-floating-player.efyt-floating-player-top-left #movie_player:not(.ytp-fullscreen) {
