@@ -24,6 +24,8 @@ class AudioPipeline {
     this.stateChangeHandler = null;
     this.navigationHandler = null;
     this.reconnectTimer = null;
+    this.resumePending = false;
+    this.lastAutoResumeTime = 0;
 
     this.setupNavigationListener();
   }
@@ -117,7 +119,12 @@ class AudioPipeline {
     if (!this.audioContext) return;
 
     this.stateChangeHandler = () => {
-      if (!this.audioContext || this.audioContext.state !== 'running') {
+      if (!this.audioContext) {
+        return;
+      }
+
+      if (this.audioContext.state !== 'running') {
+        this.autoResumeContext();
         return;
       }
 
@@ -199,6 +206,8 @@ class AudioPipeline {
 
     this.sourceNode = null;
     this.connectedVideoElement = null;
+    this.routedSource = null;
+    this.routedKey = null;
   }
 
   disconnectSource() {
@@ -211,6 +220,8 @@ class AudioPipeline {
 
     this.sourceNode = null;
     this.connectedVideoElement = null;
+    this.routedSource = null;
+    this.routedKey = null;
   }
 
   getCurrentVideo() {
@@ -352,6 +363,8 @@ class AudioPipeline {
   }
 
   checkHealth() {
+    this.autoResumeContext();
+
     if (!this.isAnyEffectEnabled()) {
       return;
     }
@@ -406,8 +419,25 @@ class AudioPipeline {
     }
   }
 
+  isContextStopped() {
+    // 'interrupted'는 크롬이 장치 문제 등으로 컨텍스트를 멈춘 상태
+    return !!this.audioContext && ['suspended', 'interrupted'].includes(this.audioContext.state);
+  }
+
+  // video가 연결된 뒤 컨텍스트가 멈춘 경우의 자동 재개.
+  // 이전 요청이 대기 중이거나(사용자 입력 필요) 방금 시도했다면 건너뛰어 재시도와 브라우저 경고가 쌓이지 않게 한다.
+  autoResumeContext() {
+    if (!this.sourceNode || !this.isContextStopped() || this.resumePending ||
+        Date.now() - this.lastAutoResumeTime < 5000) {
+      return;
+    }
+
+    this.lastAutoResumeTime = Date.now();
+    this.resumeContext();
+  }
+
   async resumeContext() {
-    if (!this.audioContext || this.audioContext.state !== 'suspended') {
+    if (!this.isContextStopped()) {
       return;
     }
 
@@ -415,10 +445,12 @@ class AudioPipeline {
       return;
     }
 
+    this.resumePending = true;
     try {
       await this.audioContext.resume();
     } catch (error) {
     }
+    this.resumePending = false;
   }
 
   cleanup() {
